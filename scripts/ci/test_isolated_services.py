@@ -457,7 +457,7 @@ class DockerPrerequisiteBudgetTests(unittest.TestCase):
             patch.object(services.time, "sleep", side_effect=clock.sleep),
         ):
             try:
-                result = services._docker_prerequisite("linux-container-info")
+                result = services._docker_prerequisite("linux-container-version")
             except RuntimeError as caught:
                 return clock, calls, caught
         return clock, calls, result
@@ -501,7 +501,7 @@ class DockerPrerequisiteBudgetTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(
             str(caught),
-            "Docker prerequisite linux-container-info failed (timed out after "
+            "Docker prerequisite linux-container-version failed (timed out after "
             "60.0s) after 1 attempt in 60.0s of a 60s budget (raise it with "
             "ISOLATED_SERVICES_DOCKER_TIMEOUT); no fixtures created",
         )
@@ -579,9 +579,18 @@ class DockerPrerequisiteBudgetTests(unittest.TestCase):
 
 class DockerPrerequisiteTests(unittest.TestCase):
     def test_prerequisite_success_uses_exact_fixed_commands_and_finite_timeout(self):
+        """Protects: Linux readiness uses the server OS within the configured budget.
+
+        Detects: a return to the full daemon inventory request or a CLI-only check.
+        Needs: a mocked Docker subprocess.
+        Breadcrumb: scripts/ci/isolated-services.py _docker_prerequisite.
+        """
         for operation, args in (
             ("context-inspect", ["docker", "context", "inspect"]),
-            ("linux-container-info", ["docker", "info", "--format", "{{.OSType}}"]),
+            (
+                "linux-container-version",
+                ["docker", "version", "--format", "{{.Server.Os}}"],
+            ),
         ):
             with self.subTest(operation=operation):
                 completed = subprocess.CompletedProcess(args, 0, "inert", "")
@@ -688,7 +697,7 @@ class DockerPrerequisiteTests(unittest.TestCase):
 
     def test_native_failure_and_timeout_report_operation_without_native_details(self):
         marker = "inert-sensitive-fixture-marker"
-        for operation in ("context-inspect", "linux-container-info"):
+        for operation in ("context-inspect", "linux-container-version"):
             for failure, detail in (
                 (
                     subprocess.CalledProcessError(
@@ -773,7 +782,7 @@ class DockerPrerequisiteTests(unittest.TestCase):
                     [call.args[0] for call in native.call_args_list],
                     [
                         ["owned-docker", "context", "inspect"],
-                        ["owned-docker", "info", "--format", "{{.OSType}}"],
+                        ["owned-docker", "version", "--format", "{{.Server.Os}}"],
                     ],
                 )
                 self.assertEqual(
@@ -804,7 +813,7 @@ class DockerPrerequisiteTests(unittest.TestCase):
                             services.require_local_docker()
                 self.assertEqual(
                     native.call_args.args[0],
-                    ["owned-docker", "info", "--format", "{{.OSType}}"],
+                    ["owned-docker", "version", "--format", "{{.Server.Os}}"],
                 )
                 self.assertEqual(native.call_count, 1)
 
@@ -832,7 +841,7 @@ class DockerPrerequisiteTests(unittest.TestCase):
         )
 
     def test_main_prerequisite_failure_creates_no_fixture_directory_or_services(self):
-        for operation in ("context-inspect", "linux-container-info"):
+        for operation in ("context-inspect", "linux-container-version"):
             for timeout in (False, True):
                 with self.subTest(operation=operation, timeout=timeout):
                     failure = (
