@@ -10830,6 +10830,141 @@
         }
       },
       "breaking_behavior": "Existing daily service selects encrypted private Drive instead of SFTP; legacy explicit --dest remains available."
+    },
+    {
+      "selector": "scripts/ci/test_ms01_agenthub_runner.py::Ms01QualificationScratchTests::test_qualification_isolates_checkouts_and_removes_only_owned_cid",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-05",
+      "commit_reviewed": null,
+      "scope": "Linux local Git, shell and Podman stand-in. This binding does not qualify MS01, an actual container engine, or registration.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/ci/test_ms01_agenthub_runner.py",
+        "first_line": 303,
+        "last_line": 328,
+        "sha256": "13b927e8a362c691b11471460ef1854b1c90fbe04ed600ba47b7787428af65af"
+      },
+      "code_under_test": {
+        "path": "config/fleet/minisforum-ms01-agenthub/qualify.sh",
+        "sha256": "df999ecaf99120126ac0fe416ae5d4b753b9b5850859c2dffd88fb4e57758f9e"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_ms01_agenthub_runner.py",
+          "sha256": "640f74872aeba085e4399945d1f45d8a8782212413a45997c69d5d13363e36bb"
+        }
+      ],
+      "protections": "Two trials use different workdirs and names, retain historical work and remove owned CIDs before deleting scratch."
+    },
+    {
+      "selector": "scripts/ci/test_ms01_agenthub_runner.py::Ms01QualificationScratchTests::test_qualification_preserves_run_failure_when_container_cleanup_fails",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-05",
+      "commit_reviewed": null,
+      "scope": "Linux local Git, shell and Podman stand-in. This binding does not qualify MS01, an actual container engine, or registration.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/ci/test_ms01_agenthub_runner.py",
+        "first_line": 330,
+        "last_line": 346,
+        "sha256": "42a2470c266be626480850ee3862f6f06bef508b2b5e02a72753982f54b0d015"
+      },
+      "code_under_test": {
+        "path": "config/fleet/minisforum-ms01-agenthub/qualify.sh",
+        "sha256": "df999ecaf99120126ac0fe416ae5d4b753b9b5850859c2dffd88fb4e57758f9e"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_ms01_agenthub_runner.py",
+          "sha256": "640f74872aeba085e4399945d1f45d8a8782212413a45997c69d5d13363e36bb"
+        }
+      ],
+      "protections": "Cleanup refusal preserves the original process status, CID and scratch."
+    },
+    {
+      "selector": "scripts/ci/test_ms01_agenthub_runner.py::Ms01QualificationScratchTests::test_qualification_unavailable_sha_stops_before_starting_a_container",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-05",
+      "commit_reviewed": null,
+      "scope": "Linux local Git, shell and Podman stand-in. This binding does not qualify MS01, an actual container engine, or registration.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/ci/test_ms01_agenthub_runner.py",
+        "first_line": 348,
+        "last_line": 358,
+        "sha256": "139851fd4d0cca5f0feea4f28913b5eb1de611a32e418a54068d8ff3582db899"
+      },
+      "code_under_test": {
+        "path": "config/fleet/minisforum-ms01-agenthub/qualify.sh",
+        "sha256": "df999ecaf99120126ac0fe416ae5d4b753b9b5850859c2dffd88fb4e57758f9e"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_ms01_agenthub_runner.py",
+          "sha256": "640f74872aeba085e4399945d1f45d8a8782212413a45997c69d5d13363e36bb"
+        }
+      ],
+      "protections": "An unavailable exact commit fails before starting the candidate container."
+    },
+    {
+      "selector": "scripts/ci/test_ms01_agenthub_runner.py::Ms01QualificationScratchTests::test_qualification_failed_start_cleans_only_scratch_without_a_cid",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-05",
+      "commit_reviewed": null,
+      "scope": "Linux local Git, shell and Podman stand-in. This binding does not qualify MS01, an actual container engine, or registration.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/ci/test_ms01_agenthub_runner.py",
+        "first_line": 360,
+        "last_line": 371,
+        "sha256": "8bc071cb643677cb01eaa1712fd6cf22020db5d6b601f0def89d155ff6443925"
+      },
+      "code_under_test": {
+        "path": "config/fleet/minisforum-ms01-agenthub/qualify.sh",
+        "sha256": "df999ecaf99120126ac0fe416ae5d4b753b9b5850859c2dffd88fb4e57758f9e"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_ms01_agenthub_runner.py",
+          "sha256": "640f74872aeba085e4399945d1f45d8a8782212413a45997c69d5d13363e36bb"
+        }
+      ],
+      "protections": "A failed Podman start returns its status and removes owned scratch without any container removal."
+    },
+    {
+      "selector": "scripts/ci/test_ms01_agenthub_runner.py::Ms01QualificationScratchTests::test_qualification_term_reclaims_only_the_interrupted_trial",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-05",
+      "commit_reviewed": null,
+      "scope": "Linux local Git, shell and Podman stand-in. This binding does not qualify MS01, an actual container engine, or registration.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/ci/test_ms01_agenthub_runner.py",
+        "first_line": 373,
+        "last_line": 412,
+        "sha256": "0b4b39d5f9476022b5bae402655724d7ceedfbb7746bd65eeb1acd0ed6eca61b"
+      },
+      "code_under_test": {
+        "path": "config/fleet/minisforum-ms01-agenthub/qualify.sh",
+        "sha256": "df999ecaf99120126ac0fe416ae5d4b753b9b5850859c2dffd88fb4e57758f9e"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_ms01_agenthub_runner.py",
+          "sha256": "640f74872aeba085e4399945d1f45d8a8782212413a45997c69d5d13363e36bb"
+        }
+      ],
+      "protections": "TERM returns 143 after owned cleanup while an overlapping qualifying attempt is refused."
     }
   ],
   "historical_reviews": [
