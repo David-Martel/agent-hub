@@ -15,9 +15,9 @@ isolated design (relayed on agent-bus `machine-hygiene`). The placement table in
   unchanged. Copy it into the account with `podman save` from `vigil-ci` piped into `podman load` as
   `ci-agenthub`; see [Image provenance](#image-provenance).
 - **Test:** `python3 -B -m unittest discover -s scripts/ci -p 'test_ms01_agenthub_runner.py'` runs
-  [`test_ms01_agenthub_runner.py`](../../../scripts/ci/test_ms01_agenthub_runner.py), which pins the
-  invariants below. CI's unit job discovers it with the other `scripts/ci` tests. `qualify.sh <commit>`
-  is the host qualification.
+  [`test_ms01_agenthub_runner.py`](../../../scripts/ci/test_ms01_agenthub_runner.py), which pins
+  the invariants below and checks scratch and container ownership on Linux. CI's unit job discovers
+  it with the other `scripts/ci` tests. `qualify.sh <full-sha>` is the host qualification.
 - **Run:** run `qualify.sh` first, then `register.sh`, then
   `systemctl --user -M ci-agenthub@ enable --now ci-agenthub-runner@agenthub-docker-1.service`.
 
@@ -81,6 +81,21 @@ qualification receipt before the label goes on a runner.
 
 Registering with `docker` routes real jobs to the runner at once. `qualify.sh` therefore runs the
 three job bodies first, in the runner image, unregistered, with the unit's isolation flags.
+
+Run it as `ci-agenthub` with a full 40-character commit SHA. Capture stdout and stderr in the
+invoking log because the helper removes its workspace. It verifies
+the pinned runner image, fetches only the requested commit into a fresh shallow checkout under
+`~/ci-scratch/qualification.XXXXXXXX`, and verifies the detached HEAD before creating the container.
+One qualification runs at a time because the three job bodies share the account's BuildKit cache.
+The old `~/ci-scratch/qualification` checkout is outside the new run's scope. The container gets a
+unique name, and its ID receipt is stored outside the mounted workspace.
+
+The container run has a 45-minute deadline. The helper discards its scratch after the container
+exits or it removes the container by its exact recorded ID. If that cleanup fails, it prints the
+retained path and returns an error. After verifying the reported container is gone, the account
+owner can reclaim that one directory. An uncatchable process kill or host reboot can also leave
+a per-run directory. Check its `container.id` and active mounts before reclaiming it. Existing
+qualification and registered runner checkouts stay under their own custody.
 
 Receipt (run 2026-10-29 23:48:57Z to 23:55:47Z on minisforum-ms01, as the runner user, uid 1000 in the
 container, at agent-hub `f19b04ae5967d109a52b59551bf1b56443340871`, image ID `sha256:8a03877ccdf4…c5a7`):
