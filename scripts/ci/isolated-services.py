@@ -31,10 +31,8 @@ from wine_lifecycle import NativeWineProvider, WineGuest, prove_runner_namespace
 
 ROOT = Path(__file__).resolve().parents[2]
 RESERVED_PORTS = {6379, 6380, 5432, 5300, 8400, 8401, 18400}
-# Docker Desktop answers its first `docker info` slowly: 11.8 s measured idle on
-# dtm-p1gen9, and past the old fixed 15 s under load (agent-hub #242 smoke,
-# 2026-11-12). Each prerequisite therefore gets a total budget, retried with
-# backoff while the daemon refuses, and the budget can be raised per runner.
+# Docker Desktop startup can delay daemon replies. Each prerequisite has a total
+# budget with backoff for refusals, and the budget can be raised per runner.
 DOCKER_PREREQUISITE_TIMEOUT_ENV = "ISOLATED_SERVICES_DOCKER_TIMEOUT"
 DOCKER_PREREQUISITE_TIMEOUT = 60.0
 DOCKER_PREREQUISITE_TIMEOUT_MAX = 600.0
@@ -159,7 +157,9 @@ def _docker_prerequisite(operation):
     """
     args = {
         "context-inspect": ["docker", "context", "inspect"],
-        "linux-container-info": ["docker", "info", "--format", "{{.OSType}}"],
+        # The smoke job for #255 exhausted its budget on the full daemon
+        # inventory. The server version response already identifies the OS.
+        "linux-container-version": ["docker", "version", "--format", "{{.Server.Os}}"],
     }[operation]
     budget = docker_prerequisite_budget()
     started = time.monotonic()
@@ -217,7 +217,7 @@ def require_local_docker():
         parsed.scheme == "tcp" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
     ):
         raise RuntimeError("A local Docker endpoint is required")
-    if _docker_prerequisite("linux-container-info").stdout.strip() != "linux":
+    if _docker_prerequisite("linux-container-version").stdout.strip() != "linux":
         raise RuntimeError("Docker must provide Linux containers")
 
 
