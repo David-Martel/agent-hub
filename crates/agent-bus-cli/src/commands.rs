@@ -818,7 +818,14 @@ pub(crate) fn cmd_read(settings: &Settings, args: &ReadArgs<'_>) -> Result<()> {
     #[cfg(feature = "server-mode")]
     if use_server_mode(settings) {
         let val = read_remote_messages(settings, args, "read")?;
-        output(&val, args.encoding);
+        if matches!(args.encoding, Encoding::Human | Encoding::Toon) {
+            let Ok(messages) = serde_json::from_value::<Vec<Message>>(val) else {
+                anyhow::bail!("hub read response is not a message list");
+            };
+            output_messages(&messages, args.encoding);
+        } else {
+            output(&val, args.encoding);
+        }
         return Ok(());
     }
 

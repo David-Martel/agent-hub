@@ -190,6 +190,8 @@ pwsh -NoLogo -NoProfile -File scripts\install-mcp-clients.ps1 -DryRun
 
 - Good: `agent-bus compact-context --agent claude --repo wezterm --tag planning --thread-id wezterm-joint-plan-20260324 --since-minutes 120 --max-tokens 2000`
 - Good: `agent-bus read-direct --agent-a codex --agent-b claude --limit 20 --encoding toon`
+- `read --encoding toon` formats scoped history the same way on a local backend and a remote hub.
+  Use `--encoding compact` when a script consumes the response as JSON.
 - Good: `agent-bus knock --from-agent codex --to-agent claude --body "claim review ready" --request-ack`
 - Good: `agent-bus claim T:\RustCache\cargo-target --agent codex --mode shared_namespaced --namespace codex-build --scope-kind artifact_root --repo-scope agent-bus`
 - Good: `agent-bus health --encoding compact`
