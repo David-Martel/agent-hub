@@ -88,11 +88,19 @@ pub fn output_message(msg: &Message, encoding: &Encoding) {
         Encoding::Human => {
             // F3: sanitize body before printing to guard against terminal-escape injections
             // from NUL bytes or raw control characters in stored message bodies.
+            let mut header = String::new();
+            for (separator, value) in [
+                ("[", &msg.timestamp_utc),
+                ("] ", &msg.from),
+                (" -> ", &msg.to),
+                (" | ", &msg.topic),
+                (" | ", &msg.priority),
+            ] {
+                header.push_str(separator);
+                push_flat(&mut header, value);
+            }
             let safe_body = crate::validation::sanitize_for_human_display(&msg.body);
-            println!(
-                "[{}] {} -> {} | {} | {} | {}",
-                msg.timestamp_utc, msg.from, msg.to, msg.topic, msg.priority, safe_body,
-            );
+            println!("{header} | {safe_body}");
         }
         Encoding::Toon => {
             println!("{}", format_message_toon(msg));
@@ -164,7 +172,7 @@ pub fn format_health_toon(h: &Health) -> String {
 }
 
 /// Append `s` with every control character (line breaks, ESC, NUL, ...) replaced
-/// by a space, so a TOON record can never span lines or move the cursor.
+/// by a space, so a message header or TOON record stays on one line.
 fn push_flat(out: &mut String, s: &str) {
     out.extend(s.chars().map(|c| if c.is_control() { ' ' } else { c }));
 }

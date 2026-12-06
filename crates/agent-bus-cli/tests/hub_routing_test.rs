@@ -3087,3 +3087,89 @@ fn read_excerpt_is_forwarded_to_the_configured_hub() {
         }
     }
 }
+
+/// Protects: scoped remote reads honor terminal encodings and retain the JSON wire schema.
+/// Detects: raw JSON printed for TOON or Human, or new hub fields dropped from Compact output.
+/// Needs: an owned mock hub returning one valid message with an extra wire field.
+/// Breadcrumb: crates/agent-bus-cli/src/commands.rs (`cmd_read`).
+#[cfg(feature = "server-mode")]
+#[test]
+fn remote_read_renders_messages_in_the_requested_encoding() {
+    let messages = serde_json::json!([{
+        "id": "note-1",
+        "timestamp_utc": "2026-12-05T00:00:00Z",
+        "protocol_version": "1.0",
+        "from": "reviewer",
+        "to": "operator",
+        "topic": "review\nupdate",
+        "body": "Check the exact commit",
+        "tags": ["repo:fixture"],
+        "hub_extension": "preserve"
+    }]);
+    for encoding in ["toon", "human", "compact", "json"] {
+        let hub = MockHub::spawn(vec![
+            health_route(),
+            MockRoute {
+                method: "GET",
+                path: "/messages",
+                status: 200,
+                body: messages.to_string(),
+            },
+        ]);
+        let output = agent_bus_with_hub_candidates(&[hub.url()], "remote-read-encoding")
+            .env("AGENT_BUS_AUTH_TOKEN", "disposable-read-token")
+            .args(["read", "--repo", "fixture", "--encoding", encoding])
+            .output()
+            .expect("run remote read");
+        assert!(
+            output.status.success(),
+            "{encoding}: {}",
+            stderr_of(&output)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
+        match encoding {
+            "toon" => assert_eq!(
+                stdout.trim(),
+                "@reviewer→operator #review update [repo:fixture] Check the exact commit"
+            ),
+            "human" => assert_eq!(
+                stdout.trim(),
+                "[2026-12-05T00:00:00Z] reviewer -> operator | review update | normal | Check the exact commit"
+            ),
+            _ => assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&stdout).expect("JSON output"),
+                messages
+            ),
+        }
+    }
+}
+
+/// Protects: remote display rejects malformed message lists without echoing response values.
+/// Detects: leaking an unexpected field value in a typed JSON parsing diagnostic.
+/// Needs: an owned HTTP mock with a successful response and an invalid field type.
+/// Breadcrumb: crates/agent-bus-cli/src/commands.rs (`cmd_read`).
+#[cfg(feature = "server-mode")]
+#[test]
+fn remote_read_rejects_bad_display_rows_without_echoing_field_values() {
+    let mut row = direct_message_fixture("ordinary body");
+    row["request_ack"] = serde_json::json!("unexpected-field-marker");
+    let hub = MockHub::spawn(vec![
+        health_route(),
+        MockRoute {
+            method: "GET",
+            path: "/messages",
+            status: 200,
+            body: serde_json::json!([row]).to_string(),
+        },
+    ]);
+    let output = agent_bus_with_hub_candidates(&[hub.url()], "remote-read-redaction")
+        .env("AGENT_BUS_AUTH_TOKEN", "disposable-read-token")
+        .args(["read", "--encoding", "toon"])
+        .output()
+        .expect("run remote display read");
+    assert!(!output.status.success());
+    assert_eq!(output.stdout.as_slice(), b"");
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("hub read response is not a message list"));
+    assert!(!stderr.contains("unexpected-field-marker"));
+}
