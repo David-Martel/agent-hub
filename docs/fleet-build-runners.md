@@ -85,13 +85,23 @@ target directory under `runner.temp`.
 
 Qualify `agent-hub-windows-build` under the worker account. Check the x64 MSVC
 environment, Git for Windows Bash, Windows PowerShell 5.1, PowerShell 7.4 or
-later, the Python test runtime, and the repository Rust pin. Provision sccache
-0.19.0 for that account and put its cache and target output under a private
-`AGENT_HUB_CI_CACHE_ROOT`. [Native setup](../scripts/ci/setup-rust.ps1) requires
-two real compiler requests, a Rust cache hit and matching artifact hashes.
-Record the cache proof and runner identity before admitting work. Compare first
-and repeated runs on that worker using Clippy, native tests, release build and
-artifact timings alongside the sccache counters.
+later, the Python test runtime, and the repository Rust pin. The tracked
+[Cargo configuration](../.cargo/config.toml) selects `lld-link`. Put a verified
+LLVM binary directory on the actual runner service's `PATH`, where the
+[Windows runner listener](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Listener/Program.cs)
+loads its protected runner-root `.env`. Check both MSVC and LLVM from the role
+after an idle restart. A successful interactive lookup does not establish the
+service environment.
+
+Provision sccache 0.19.0 for that account and put its cache and target output
+under a private `AGENT_HUB_CI_CACHE_ROOT`. [Native setup](../scripts/ci/setup-rust.ps1)
+requires two real compiler requests, a Rust cache hit and matching artifact
+hashes. Before admitting a LocalService worker, also run a bounded Cargo
+compile, link and execute control with the tracked linker configuration under
+that identity. Record the runner ID, cache and executable proofs, and role
+environment readback. [Carbon Two qualification](https://github.com/David-Martel/agent-hub/pull/260)
+records the first linked executable test. Compare subsequent Clippy, native
+test, release build and artifact times alongside the sccache counters.
 
 Run the [native build helper tests](../scripts/test-rust-build-common.ps1) during
 qualification. The Clippy declaration check reads the [CI workflow](../.github/workflows/ci.yml)
