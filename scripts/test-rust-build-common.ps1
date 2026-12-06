@@ -78,6 +78,10 @@ foreach ($forbiddenDaemonMutation in @("--stop-server", "--start-server", "--zer
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $workflowText = Get-Content -LiteralPath (Join-Path $repoRoot ".github/workflows/ci.yml") -Raw
+$nativeWindowsSelector = '[self-hosted, Windows, X64, agent-hub-windows-build]'
+# Protects strict Windows Clippy on the repository's dedicated build worker.
+# Detects a changed runner role, job, target or warning policy.
+# Needs PowerShell and the checked-out .github/workflows/ci.yml.
 function Assert-AgentBusNativeWindowsClippyStep {
     param([Parameter(Mandatory)][string]$Workflow)
     $job = [regex]::Match($Workflow,
@@ -85,8 +89,8 @@ function Assert-AgentBusNativeWindowsClippyStep {
     if (-not $job.Success) { throw 'Native Windows Clippy job was not found.' }
     $runner = [regex]::Matches($job.Groups['body'].Value,
         '(?m)^    runs-on: (?<runner>[^\r\n]+)\r?$')
-    if ($runner.Count -ne 1 -or $runner[0].Groups['runner'].Value -cne 'windows-latest') {
-        throw 'Native Windows Clippy requires the hosted Windows runner.'
+    if ($runner.Count -ne 1 -or $runner[0].Groups['runner'].Value -cne $nativeWindowsSelector) {
+        throw "Native Windows Clippy requires the repository build runner $nativeWindowsSelector."
     }
     $steps = [regex]::Matches($job.Groups['body'].Value,
         '(?m)^      - name: Strict native Windows Clippy\r?\n        run: (?<command>[^\r\n]+)\r?\n')
@@ -96,9 +100,10 @@ function Assert-AgentBusNativeWindowsClippyStep {
     }
 }
 Assert-AgentBusNativeWindowsClippyStep $workflowText
-Write-Output 'Current native Windows Clippy declaration passed: hosted runner, locked workspace and strictness'
+Write-Output 'Current native Windows Clippy declaration passed on the repository build runner with locked workspace resolution and strict warnings'
 foreach ($case in @(
-    @{ name = 'wrong runner'; text = $workflowText.Replace('    runs-on: windows-latest', '    runs-on: ubuntu-latest') },
+    @{ name = 'legacy hosted runner'; text = $workflowText.Replace("    runs-on: $nativeWindowsSelector", '    runs-on: windows-latest') },
+    @{ name = 'wrong local role'; text = $workflowText.Replace("    runs-on: $nativeWindowsSelector", '    runs-on: [self-hosted, Windows, X64, agent-hub-native-smoke]') },
     @{ name = 'wrong target'; text = $workflowText.Replace('cargo clippy --locked --workspace --all-targets -- -D warnings', 'cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets -- -D warnings') },
     @{ name = 'unlocked resolution'; text = $workflowText.Replace('cargo clippy --locked --workspace --all-targets -- -D warnings', 'cargo clippy --workspace --all-targets -- -D warnings') },
     @{ name = 'missing strict warnings'; text = $workflowText.Replace('-- -D warnings', '--') },

@@ -11033,6 +11033,32 @@
       "breadcrumb": ".github/workflows/ci.yml windows job and scripts/ci/setup-rust.ps1.",
       "coverage": "The new selector failed on the prior hosted workflow and passed on the local route. Eight source mutations reject placement, guard, credential, permission and cache regressions.",
       "breaking_behavior": "Windows CI requires an explicitly labeled local worker with a provisioned native cache. Runtime qualification is recorded separately."
+    },
+    {
+      "selector": "scripts/test-rust-build-common.ps1::Assert-AgentBusNativeWindowsClippyStep",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-06",
+      "commit_reviewed": null,
+      "scope": "The Windows Clippy declaration verifier and its one positive and six negative source controls.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/test-rust-build-common.ps1",
+        "first_line": 81,
+        "last_line": 119,
+        "sha256": "ec57a031dbb587ed7133b77525b4fe76c88ddd10e110799c25fe4a531debd6c3"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/ci.yml",
+        "sha256": "9890347b6258b1c7ca20de04b4ec497b1e3d7ecd30e970c12c9b165e0b40fedc"
+      },
+      "protections": "Strict Windows Clippy uses the repository build worker and locked workspace resolution with warnings denied.",
+      "detects": "Legacy hosted placement, the separate native smoke label, a different job or target, unlocked dependency resolution, or disabled strict warnings.",
+      "needs": "PowerShell and the checked-out workflow. The seven source controls do not compile the workspace.",
+      "breadcrumb": ".github/workflows/ci.yml windows job and its Strict native Windows Clippy step.",
+      "coverage": "PR 260 attempt 2 rejected the intended route using the prior hosted-only assertion. The corrected assertion passed the exact workflow and refused six mutations.",
+      "breaking_behavior": "Accepts the repository build label and rejects the old hosted selector. The strict Clippy command stays identical."
     }
   ],
   "historical_reviews": [

@@ -93,6 +93,12 @@ Record the cache proof and runner identity before admitting work. Compare first
 and repeated runs on that worker using Clippy, native tests, release build and
 artifact timings alongside the sccache counters.
 
+Run the [native build helper tests](../scripts/test-rust-build-common.ps1) during
+qualification. The Clippy declaration check reads the [CI workflow](../.github/workflows/ci.yml)
+and verifies the exact repository build label, locked workspace resolution and
+strict warning flags. It rejects substitutions for the legacy hosted runner and
+the separate native smoke worker before any workspace build starts.
+
 ## sccache policy
 
 Native Linux runners must have `sccache` installed and reachable from `PATH`.
