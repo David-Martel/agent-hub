@@ -65,8 +65,8 @@ pub fn reject_nul_in_fields(fields: &[(&str, &str)]) -> Result<()> {
 /// is safe to display in a terminal without corrupting the output stream.
 ///
 /// - `\x00` (NUL) → `<NUL>`
-/// - Other C0 control chars (except `\n` and `\t`) → `<0xXX>`
-/// - All other bytes are passed through unchanged.
+/// - Other control characters (except `\n` and `\t`) → `<0xXX>`
+/// - All other characters are passed through unchanged.
 #[must_use]
 pub fn sanitize_for_human_display(s: &str) -> String {
     use std::fmt::Write as _;
@@ -75,7 +75,7 @@ pub fn sanitize_for_human_display(s: &str) -> String {
         match ch {
             '\x00' => out.push_str("<NUL>"),
             '\n' | '\t' => out.push(ch),
-            c if c.is_control() && (c as u32) < 0x20 => {
+            c if c.is_control() => {
                 let _ = write!(out, "<0x{:02X}>", c as u32);
             }
             c => out.push(c),
@@ -857,11 +857,16 @@ mod tests {
         assert_eq!(result, "hello<NUL>world");
     }
 
+    /// Protects: Human message bodies cannot emit raw terminal control characters.
+    /// Detects: a sanitizer that covers only the C0 control range.
+    /// Needs: a string containing ordinary text and controls from both ranges.
+    /// Breadcrumb: crates/agent-bus-core/src/output.rs (`output_message`).
     #[test]
     fn sanitize_for_human_display_replaces_control_chars() {
-        let result = sanitize_for_human_display("a\x01b\x1fc");
+        let result = sanitize_for_human_display("a\x01b\x1fc\u{85}d");
         assert!(result.contains("<0x01>"), "SOH must be replaced");
         assert!(result.contains("<0x1F>"), "US must be replaced");
+        assert!(result.contains("<0x85>"), "NEL must be replaced");
     }
 
     #[test]
