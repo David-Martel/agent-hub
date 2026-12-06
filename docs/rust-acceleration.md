@@ -274,6 +274,18 @@ a thorough check before a release.
 
 ### cargo-audit — Security Vulnerability Audit (ALREADY IN CI)
 
+The [Security Audit job](../.github/workflows/ci.yml) uses the upstream
+[RustSec Linux x86-64 musl release](https://github.com/rustsec/rustsec/releases/tag/cargo-audit/v0.23.0).
+It verifies the pinned SHA-256 before streaming the executable from the archive,
+then checks the workspace against the RustSec advisory database. Job-scoped
+scratch keeps the audit binary out of shared runner tool paths. In the original
+[Carbon Two run](https://github.com/David-Martel/agent-hub/actions/runs/47578169399),
+source installation took 263 seconds and the audit took five seconds. Compare
+that run with the new job’s queue time, step time and advisory result before
+reusing the audited binary through a runner image. When updating the tool,
+review the release and asset digest together and rerun the audit on a known
+passing lockfile and a known vulnerable fixture.
+
 **What it does**: Checks all dependencies against the RustSec Advisory Database
 for known CVEs and unsound crates.
 
