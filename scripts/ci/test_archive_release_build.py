@@ -1,7 +1,7 @@
 """Tests for archive_release_build.py and the CI job and upload steps that use it.
 
 Breadcrumb: scripts/ci/archive_release_build.py; ci.yml `build-release` upload and
-`archive-release-build` job; release.yml `windows-x64` and `linux` uploads.
+`archive-release-build` job; release.yml platform uploads and `publish` job.
 """
 
 from __future__ import annotations
@@ -262,6 +262,28 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertTrue(block, label)
                 self.assertNotIn("continue-on-error", block)
                 self.assertRegex(block, r"(?m)^          retention-days: 1$")
+
+    def test_privileged_release_publisher_uses_standard_hosted_linux(self) -> None:
+        """Protects: the release-write token stays off persistent fleet runners.
+
+        Detects: routing the publisher to any self-hosted runner, skipping a
+        platform dependency, or changing how current-run artifacts reach publication.
+        Needs: the actual release.yml. No runner, secrets, or network access needed.
+        Breadcrumb: .github/workflows/release.yml `publish` and platform jobs.
+        """
+        job = job_block(self.release, "publish")
+        self.assertEqual(re.findall(r"(?m)^    runs-on: (.*)$", job), ["ubuntu-24.04"])
+        self.assertIn("    needs: [windows-x64, linux]\n", job)
+        self.assertIn("    permissions:\n      contents: write\n", job)
+        download = (
+            "      - uses: actions/download-artifact@v8\n"
+            "        with:\n"
+            "          pattern: agent-bus-*\n"
+            "          path: dist\n"
+            "          merge-multiple: true\n"
+        )
+        self.assertIn(download, job)
+        self.assertIn("          files: dist/*\n", job)
 
     def test_native_smoke_job_never_runs_fork_code_on_the_workstation_runner(
         self,
