@@ -62,6 +62,13 @@ under Wine). Native Windows validation is a manual dispatch.
 | Windows x86-64 build and smoke (cross) | `self-hosted`, `Linux`, `X64`, `docker`, `windows-cross` | qualified ASUSPRO13 runner; vigil1 only after the same qualification | GNU-target compile, strict clippy, unit tests, configured MCP and CLI/HTTP smoke under Wine, release artifacts |
 | Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `local-build` | dtm-p1gen7 | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
 
+The tagged [release publisher](../.github/workflows/release.yml) uses a standard
+GitHub-hosted Ubuntu 24.04 VM for its job-scoped `contents: write` token. The job
+waits for Windows and Linux artifact jobs, downloads that run's artifacts from
+GitHub, and publishes them. The
+[release workflow contract test](../scripts/ci/test_archive_release_build.py)
+checks the publisher's runner, dependencies, permission and artifact handoff.
+
 To turn the ARM64 legs back on once a `fleet-build` ARM64 runner is online:
 add `Release Build (linux-arm64-1)`, `Release Build (linux-arm64-2)` and
 `Docker Build (linux-arm64)` back to `REVIEWED_JOB_INVENTORY_JSON` in
