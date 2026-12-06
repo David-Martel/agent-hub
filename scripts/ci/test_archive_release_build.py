@@ -316,6 +316,59 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(job.count("\n    if:"), 1)
         self.assertFalse(guarded(job.replace(guard, "")))
 
+    def test_windows_ci_uses_the_local_build_role_and_provisioned_cache(self) -> None:
+        """Protects: native CI on the dedicated local build role with a qualified cache.
+
+        Detects: hosted or generic placement, fork PR admission, excess token access,
+        checkout credential retention, or bypassed native cache setup.
+        Needs: the checked-in CI workflow. No Windows host or credentials needed.
+        Breadcrumb: .github/workflows/ci.yml `windows` and scripts/ci/setup-rust.ps1.
+        """
+        route = "    runs-on: [self-hosted, Windows, X64, agent-hub-windows-build]\n"
+        guard = (
+            "    if: github.event_name != 'pull_request' || "
+            "github.event.pull_request.head.repo.full_name == github.repository\n"
+        )
+        checkout = "      - uses: actions/checkout@v7\n        with:\n          persist-credentials: false\n"
+        permissions = "    permissions:\n      contents: read\n"
+        setup = "        run: ./scripts/ci/setup-rust.ps1\n"
+
+        def qualified(job: str) -> bool:
+            return (
+                "    name: Windows Build And Unit Tests\n" in job
+                and job.count("\n    runs-on:") == 1
+                and job.count("\n    if:") == 1
+                and route in job
+                and guard in job
+                and re.findall(r"(?m)^    permissions:\n(?:      [^\n]*\n)+", job)
+                == [permissions]
+                and checkout in job
+                and setup in job
+                and "install-hosted-windows-sccache.ps1" not in job
+            )
+
+        job = job_block(self.ci, "windows")
+        self.assertTrue(
+            qualified(job), "Windows CI must use the qualified local build role"
+        )
+        for original, replacement in (
+            (route, "    runs-on: windows-latest\n"),
+            (route, "    runs-on: [self-hosted, Windows, X64]\n"),
+            (guard, ""),
+            (permissions, permissions.replace("read", "write")),
+            (permissions, permissions + "      actions: write\n"),
+            (checkout, checkout.replace("false", "true")),
+            (setup, "        run: ./scripts/ci/install-hosted-windows-sccache.ps1\n"),
+            (
+                setup,
+                setup
+                + "        run: ./scripts/ci/install-hosted-windows-sccache.ps1\n",
+            ),
+        ):
+            with self.subTest(replacement=replacement):
+                self.assertIn(original, job)
+                self.assertFalse(qualified(job.replace(original, replacement, 1)))
+
     def test_archive_job_verifies_every_release_build_on_dtm_p1gen7(self) -> None:
         """Protects: every Release Build leg is hash-verified into the p1gen7 archive.
 

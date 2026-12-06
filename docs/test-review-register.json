@@ -10997,6 +10997,68 @@
       "breadcrumb": ".github/workflows/release.yml publish job.",
       "coverage": "The new selector failed against the previous self-hosted route and passed on the hosted route. No live tag or publication was attempted.",
       "breaking_behavior": "Changes the publisher's runner class while keeping platform artifact jobs, permissions, and downloads intact."
+    },
+    {
+      "selector": "scripts/ci/test_archive_release_build.py::WorkflowContractTests::test_windows_ci_uses_the_local_build_role_and_provisioned_cache",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-06",
+      "commit_reviewed": null,
+      "scope": "Static native Windows CI placement, event authorization, token scope and compiler cache setup.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/ci/test_archive_release_build.py",
+        "first_line": 319,
+        "last_line": 370,
+        "sha256": "5979812b8c9091fb209fe6b58277e77f0974b73f46092a72e339dad295dde571"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/ci.yml",
+        "sha256": "990dc227861ac66fa44e223f2b6721617e1c8cf382930abe580ad231ba082778"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_archive_release_build.py",
+          "sha256": "8a7dde9eba625244f483f001235fcbe5f6457f282576394ec13517d37a21ea30"
+        },
+        {
+          "path": "scripts/ci/setup-rust.ps1",
+          "sha256": "ec72c161675dba3f71e780bbce1abce915d5b8c1530992c59e1ddae68c3a1624"
+        }
+      ],
+      "protections": "Native Windows runs on the dedicated local build role with same-repository PR admission, read-only contents and verified cache setup.",
+      "detects": "Hosted or generic placement, a missing fork guard, expanded job permissions, retained checkout credentials, or a hosted-only cache installer.",
+      "needs": "The tracked CI workflow. No account, service or runner is required.",
+      "breadcrumb": ".github/workflows/ci.yml windows job and scripts/ci/setup-rust.ps1.",
+      "coverage": "The new selector failed on the prior hosted workflow and passed on the local route. Eight source mutations reject placement, guard, credential, permission and cache regressions.",
+      "breaking_behavior": "Windows CI requires an explicitly labeled local worker with a provisioned native cache. Runtime qualification is recorded separately."
+    },
+    {
+      "selector": "scripts/test-rust-build-common.ps1::Assert-AgentBusNativeWindowsClippyStep",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-06",
+      "commit_reviewed": null,
+      "scope": "The Windows Clippy declaration verifier and its one positive and six negative source controls.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/test-rust-build-common.ps1",
+        "first_line": 81,
+        "last_line": 119,
+        "sha256": "ec57a031dbb587ed7133b77525b4fe76c88ddd10e110799c25fe4a531debd6c3"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/ci.yml",
+        "sha256": "990dc227861ac66fa44e223f2b6721617e1c8cf382930abe580ad231ba082778"
+      },
+      "protections": "Strict Windows Clippy uses the repository build worker and locked workspace resolution with warnings denied.",
+      "detects": "Legacy hosted placement, the separate native smoke label, a different job or target, unlocked dependency resolution, or disabled strict warnings.",
+      "needs": "PowerShell and the checked-out workflow. The seven source controls do not compile the workspace.",
+      "breadcrumb": ".github/workflows/ci.yml windows job and its Strict native Windows Clippy step.",
+      "coverage": "PR 260 attempt 2 rejected the intended route using the prior hosted-only assertion. The corrected assertion passed the exact workflow and refused six mutations.",
+      "breaking_behavior": "Accepts the repository build label and rejects the old hosted selector. The strict Clippy command stays identical."
     }
   ],
   "historical_reviews": [

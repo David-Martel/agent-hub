@@ -398,16 +398,18 @@ jobs:
   windows:
     name: Windows Build And Unit Tests
     # Wine 11 drops SE_DACL_PROTECTED and adds a SYSTEM ACE when reopening a
-    # directory. Run the unchanged strict ACL controls on actual Windows.
-    runs-on: windows-latest
+    # directory. Run the strict ACL controls on a qualified native Windows worker.
+    runs-on: [self-hosted, Windows, X64, agent-hub-windows-build]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
     timeout-minutes: 60
     env:
       CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v7
-      - name: Install hash-verified hosted sccache
-        shell: pwsh
-        run: ./scripts/ci/install-hosted-windows-sccache.ps1
+        with:
+          persist-credentials: false
       - name: Initialize MSVC compiler environment
         shell: pwsh
         run: |

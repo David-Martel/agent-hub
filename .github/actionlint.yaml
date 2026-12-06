@@ -9,3 +9,4 @@ self-hosted-runner:
     - vigil1
     - agent-hub-local
     - agent-hub-native-smoke
+    - agent-hub-windows-build
