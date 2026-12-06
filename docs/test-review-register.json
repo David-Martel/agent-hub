@@ -11015,7 +11015,7 @@
       },
       "code_under_test": {
         "path": ".github/workflows/ci.yml",
-        "sha256": "9890347b6258b1c7ca20de04b4ec497b1e3d7ecd30e970c12c9b165e0b40fedc"
+        "sha256": "990dc227861ac66fa44e223f2b6721617e1c8cf382930abe580ad231ba082778"
       },
       "shared_sources": [
         {
@@ -11051,7 +11051,7 @@
       },
       "code_under_test": {
         "path": ".github/workflows/ci.yml",
-        "sha256": "9890347b6258b1c7ca20de04b4ec497b1e3d7ecd30e970c12c9b165e0b40fedc"
+        "sha256": "990dc227861ac66fa44e223f2b6721617e1c8cf382930abe580ad231ba082778"
       },
       "protections": "Strict Windows Clippy uses the repository build worker and locked workspace resolution with warnings denied.",
       "detects": "Legacy hosted placement, the separate native smoke label, a different job or target, unlocked dependency resolution, or disabled strict warnings.",
