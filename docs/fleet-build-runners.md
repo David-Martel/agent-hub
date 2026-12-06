@@ -48,18 +48,19 @@ current session. The next real logon/reboot remains a separate acceptance gate;
 this interactive Docker Desktop arrangement does not provide a runner before
 user logon.
 
-Linux build jobs and the Windows cross-build use the fleet. Workflows selecting
-fleet runners must use all default labels rather than the ambiguous
-`self-hosted` label. The Windows build, unit and smoke jobs run on the Linux
-`windows-cross` lane (mingw-w64 cross-compile to `x86_64-pc-windows-gnu`, tests
-under Wine). Native Windows validation is a manual dispatch.
+Linux and native Windows CI use dedicated fleet roles. Each fleet workflow
+selects an operating system, architecture and capability as well as
+`self-hosted`. The Windows build and unit job produces MSVC artifacts and
+validates the native ACL contract. The separate smoke job exercises those
+artifacts against owned Linux-container fixtures.
 
 | Target | Runner labels | Intended host | Work |
 | --- | --- | --- | --- |
 | Linux x86-64 | `self-hosted`, `Linux`, `X64`, `agent-hub-local` | vigil1 today (role label only, no host label; dtm-super-nuc runners are being added) | format, lint, unit, audit, benchmark compilation, the Linux x64 CI and release builds |
 | Linux x86-64 Docker | `self-hosted`, `Linux`, `X64`, `docker` | ASUSPRO13 and minisforum-ms01 | Linux-container build and the owned-fixture integration and history jobs. ASUS uses its Docker engine. ms01's `minisforum-ms01-agenthub-docker-1` (extra label `minisforum-ms01`) uses the dedicated `ci-agenthub` account's own rootless Podman socket; see [the ms01 carrier](../config/fleet/minisforum-ms01-agenthub/README.md) |
 | Linux ARM64 | `self-hosted`, `Linux`, `ARM64`, `fleet-build` | none since 2026-11-04 (the Sparks left the fleet); legs opt-in on `AGENT_HUB_ARM64_CAPACITY` | native and Docker builds |
-| Windows x86-64 build and smoke (cross) | `self-hosted`, `Linux`, `X64`, `docker`, `windows-cross` | qualified ASUSPRO13 runner; vigil1 only after the same qualification | GNU-target compile, strict clippy, unit tests, configured MCP and CLI/HTTP smoke under Wine, release artifacts |
+| Windows x86-64 CI build | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker | Native MSVC build, strict Clippy, ACL and unit tests, and exactly one reusable Windows artifact per run |
+| Windows x86-64 functional smoke | `self-hosted`, `Windows`, `X64`, `agent-hub-native-smoke` | the dedicated native smoke worker | CLI and HTTP tests with same-run binaries and disposable fixtures |
 | Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `local-build` | dtm-p1gen7 | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
 
 The tagged [release publisher](../.github/workflows/release.yml) uses a standard
@@ -81,6 +82,16 @@ those plus all three ARM64 jobs; a partial ARM64 set is refused.
 Never put a Windows path such as `T:\RustCache` in workflow-level environment
 variables. Windows-only paths belong in a Windows job. Linux jobs use a private
 target directory under `runner.temp`.
+
+Qualify `agent-hub-windows-build` under the worker account. Check the x64 MSVC
+environment, Git for Windows Bash, Windows PowerShell 5.1, PowerShell 7.4 or
+later, the Python test runtime, and the repository Rust pin. Provision sccache
+0.19.0 for that account and put its cache and target output under a private
+`AGENT_HUB_CI_CACHE_ROOT`. [Native setup](../scripts/ci/setup-rust.ps1) requires
+two real compiler requests, a Rust cache hit and matching artifact hashes.
+Record the cache proof and runner identity before admitting work. Compare first
+and repeated runs on that worker using Clippy, native tests, release build and
+artifact timings alongside the sccache counters.
 
 ## sccache policy
 
@@ -230,16 +241,14 @@ and explicit manual dispatch. PR events provide their own check contexts;
 feature-branch pushes do not trigger a second matrix. Superseded PR runs may be
 cancelled, while a running main validation is allowed to finish.
 
-These triggers select validation events, not a complete authorization boundary.
-The Windows cross-build job runs on a self-hosted Linux runner without developer,
-live-bus, cloud-token or signing credentials. Other PR jobs, including the
-Windows smoke, route to self-hosted runners; the workflow does not contain a
-repository-ownership filter for fork PRs. Do not claim that fork execution is
-prevented by the YAML. Runner access and any GitHub approval controls must be
-verified before permitting untrusted code to execute on fleet infrastructure.
-Review untrusted contributions without execution until the CI owner has
-established an acceptable isolation and authorization boundary. Do not use
-`pull_request_target` to execute untrusted code with trusted credentials.
+Job-level same-repository guards limit fleet validation to trusted event paths.
+The [fork guard tests](../scripts/ci/test_workflow_fork_guard.py) check those
+guards against actual workflow source and unsafe controls. The native Windows
+build job has read-only repository access and removes checkout credentials after
+fetch. Worker accounts need isolation from developer, live-bus, cloud-token and
+signing credentials. Verify runner access and GitHub approval settings before
+admitting code. Review untrusted submissions through a separately qualified
+isolated path with its own authorization controls.
 
 Ordinary CI pins live storage URLs to closed ports and clears fleet routing and
 authentication settings. Its backend integration job creates disposable

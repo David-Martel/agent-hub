@@ -27,7 +27,7 @@ HEAD = "a" * 40
 MERGE = "c" * 40
 PRODUCER = b""
 FUTURE_PRODUCER = b""
-REVIEWED_HASH = "af9a96d30d54a22686fac449846e53de469d1045c371b5cc9d3b62533b62b695"
+REVIEWED_HASH = "9890347b6258b1c7ca20de04b4ec497b1e3d7ecd30e970c12c9b165e0b40fedc"
 JOBS = [
     "Format Check",
     "Cloud Agentbus (TypeScript)",
@@ -51,7 +51,7 @@ SKIPS = {
         {
             "path": ".github/workflows/ci.yml",
             "source_sha256": (
-                "af9a96d30d54a22686fac449846e53de469d1045c371b5cc9d3b62533b62b695"
+                "9890347b6258b1c7ca20de04b4ec497b1e3d7ecd30e970c12c9b165e0b40fedc"
             ),
             "job_name": MANUAL,
             "if_expression": "github.event_name == 'workflow_dispatch'",
@@ -60,7 +60,7 @@ SKIPS = {
         {
             "path": ".github/workflows/ci.yml",
             "source_sha256": (
-                "af9a96d30d54a22686fac449846e53de469d1045c371b5cc9d3b62533b62b695"
+                "9890347b6258b1c7ca20de04b4ec497b1e3d7ecd30e970c12c9b165e0b40fedc"
             ),
             "job_name": ARCHIVE,
             "if_expression": "github.event_name != 'pull_request'",
