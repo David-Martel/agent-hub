@@ -10965,6 +10965,38 @@
         }
       ],
       "protections": "TERM returns 143 after owned cleanup while an overlapping qualifying attempt is refused."
+    },
+    {
+      "selector": "scripts/ci/test_archive_release_build.py::WorkflowContractTests::test_privileged_release_publisher_uses_standard_hosted_linux",
+      "reviewer": null,
+      "reviewer_type": "pending_independent_agent",
+      "reviewer_authored_test_or_fix": null,
+      "date": "2026-12-05",
+      "commit_reviewed": null,
+      "scope": "Static publisher routing and artifact handoff in the tagged release workflow.",
+      "disposition": "unreviewed",
+      "selector_source": {
+        "path": "scripts/ci/test_archive_release_build.py",
+        "first_line": 266,
+        "last_line": 286,
+        "sha256": "034c411aa77d88797bb38d3f196f6133db236899a80ff1ad93532a20bf24bcf0"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/release.yml",
+        "sha256": "c62d12da3267ffc642498a778873334823d017eaaf8bbfb2b1d2003eb70ef520"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_archive_release_build.py",
+          "sha256": "674d9fbd7b541c184308dd225b265d5e759186b35b611f3992826c960fee74ac"
+        }
+      ],
+      "protections": "The release-write token is limited to a standard GitHub-hosted publish job.",
+      "detects": "A non-hosted or dynamic runner route, a missing platform dependency, or drift in the artifact handoff.",
+      "needs": "The tracked release workflow. No account, runner or network needed.",
+      "breadcrumb": ".github/workflows/release.yml publish job.",
+      "coverage": "The new selector failed against the previous self-hosted route and passed on the hosted route. No live tag or publication was attempted.",
+      "breaking_behavior": "Changes the publisher's runner class while keeping platform artifact jobs, permissions, and downloads intact."
     }
   ],
   "historical_reviews": [
