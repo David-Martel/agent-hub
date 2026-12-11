@@ -1119,12 +1119,13 @@ class UnitFileTests(unittest.TestCase):
         user-unit PATH lacks uv and agent-bus), a missing flock, or an ExecStart path
         that install.sh does not create.
         Needs: nothing. Breadcrumb: README "Run", install.sh."""
-        svc = self.read("agent-hub-history-export.service")
+        svc = self.read("agent-hub-history-export-work.service")
         self.assertIn("OnFailure=agent-hub-history-export-notify@%n.service", svc)
         self.assertIn('source "$HOME/.config/bash/env.bash" &&', svc)
         self.assertIn("exec flock -n", svc)
         self.assertIn(
-            "$HOME/.local/share/agent-hub-history-export/agent-hub-history-export.py",
+            "$HOME/.local/share/agent-hub-history-export/current/"
+            "agent-hub-history-export.py",
             svc,
         )
         notify = self.read("agent-hub-history-export-notify@.service")
@@ -1140,11 +1141,31 @@ class UnitFileTests(unittest.TestCase):
         Detects: required or optional old-host transport surviving in ExecStart.
         Needs: source unit text only. Breadcrumb: README private Drive runbook.
         """
-        service = self.read("agent-hub-history-export.service")
-        self.assertIn("--drive'", service)
+        service = self.read("agent-hub-history-export-work.service")
+        self.assertIn("--drive --config", service)
         self.assertIn("uv run --offline", service)
         self.assertNotIn("dtm-p1gen9", service)
         self.assertNotIn("dtm-p1gen7", service)
+
+    def test_every_drive_unit_passes_a_config(self):
+        """Protects: no shipped unit running the exporter on its built-in defaults,
+        which name the original deployment's stores and are retired.
+        Detects: a service whose ExecStart runs --drive without --config, or a timer
+        that starts one. Needs: unit text only. Breadcrumb: main --config, install.sh.
+        """
+        services = sorted((PKG / "systemd").glob("*.service"))
+        self.assertTrue(services)
+        drive_units = []
+        for path in services:
+            for line in path.read_text().splitlines():
+                if line.startswith("ExecStart=") and "--drive" in line:
+                    drive_units.append(path.name)
+                    self.assertIn("--drive --config ", line, path.name)
+        self.assertEqual(drive_units, ["agent-hub-history-export-work.service"])
+        for timer in sorted((PKG / "systemd").glob("*.timer")):
+            target = re.search(r"(?m)^Unit=(\S+)$", timer.read_text())
+            self.assertIsNotNone(target, timer.name)
+            self.assertIn(target[1], drive_units, timer.name)
 
     @unittest.skipUnless(shutil.which("flock"), "needs flock")
     def test_fresh_home_without_a_cache_directory_still_runs(self):
@@ -1156,7 +1177,7 @@ class UnitFileTests(unittest.TestCase):
         Breadcrumb: the service ExecStart; install.sh makes only share and unit dirs."""
         match = re.search(
             r"(?m)^ExecStart=/bin/bash -c '(.*)'$",
-            self.read("agent-hub-history-export.service"),
+            self.read("agent-hub-history-export-work.service"),
         )
         self.assertIsNotNone(match)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1186,10 +1207,10 @@ class UnitFileTests(unittest.TestCase):
         """Protects: the daily cadence across hub downtime. Detects: a timer that skips
         the runs missed while the hub was off (Persistent) or targets another unit.
         Needs: nothing. Breadcrumb: README "Run"."""
-        timer = self.read("agent-hub-history-export.timer")
+        timer = self.read("agent-hub-history-export-work.timer")
         self.assertIn("OnCalendar=daily", timer)
         self.assertIn("Persistent=true", timer)
-        self.assertIn("Unit=agent-hub-history-export.service", timer)
+        self.assertIn("Unit=agent-hub-history-export-work.service", timer)
 
 
 @unittest.skipUnless(os.name == "posix", "the notify script runs under /bin/sh")
@@ -1206,7 +1227,7 @@ class NotifyTests(TempDirCase):
         recorder.chmod(0o755)
         env = dict(os.environ, AGENT_BUS=str(recorder))
         res = subprocess.run(
-            ["/bin/sh", str(NOTIFY), unit, "asuspro13"],
+            ["/bin/sh", str(NOTIFY), unit, "hub-host"],
             env=env,
             capture_output=True,
             text=True,
@@ -1224,11 +1245,11 @@ class NotifyTests(TempDirCase):
         """Protects: a failed export being seen by the lanes. Detects: an alert that
         loses SEVERITY high, the unit name, or the machine-hygiene thread.
         Needs: /bin/sh. Breadcrumb: README "Run"."""
-        argv = self.notify("agent-hub-history-export.service")
+        argv = self.notify("agent-hub-history-export-work.service")
         body = self.opt(argv, "--body")[0]
         self.assertEqual(self.opt(argv, "--thread-id"), ["machine-hygiene"])
         self.assertEqual(self.opt(argv, "--schema"), ["finding"])
-        self.assertIn("agent-hub-history-export.service failed on asuspro13", body)
+        self.assertIn("agent-hub-history-export-work.service failed on hub-host", body)
         self.assertTrue(body.endswith("\nSEVERITY: high"), body)
         self.assertNotIn("POSITIVE-CONTROL", body)
 
@@ -1283,54 +1304,36 @@ class InstallTests(TempDirCase):
         log = self.tmp / "systemctl.log"
         return log.read_text().splitlines() if log.exists() else []
 
-    def test_dry_run_writes_nothing(self):
-        """Protects: --dry-run as a safe preview. Detects: a dry run that installs files
-        or calls systemctl. Needs: bash. Breadcrumb: README "Install"."""
-        res = self.run_install("--dry-run")
-        self.assertEqual(res.returncode, 0, res.stderr)
+    def test_no_profile_refuses_and_writes_nothing(self):
+        """Protects: an install never falling back to the original built-in deployment,
+        which is retired, and never enabling its daily timer.
+        Detects: install.sh with no --profile (or a dry run of it) installing files,
+        calling systemctl or exiting 0. Needs: bash. Breadcrumb: install.sh --profile.
+        """
+        for args in ((), ("--dry-run",), ("--no-enable",)):
+            with self.subTest(args=args):
+                res = self.run_install(*args)
+                self.assertEqual(res.returncode, 2, res.stdout)
+                self.assertIn("--profile is required", res.stderr)
         self.assertFalse((self.tmp / "home" / ".local").exists())
         self.assertEqual(self.calls(), [])
 
-    def test_install_places_files_and_enables_timer(self):
-        """Protects: the deployed layout the service's ExecStart names. Detects: a file
-        missing from the install, or a missing daemon-reload/enable, and a second run
-        that rewrites unchanged files. Needs: bash. Breadcrumb: README "Install"."""
-        res = self.run_install()
-        self.assertEqual(res.returncode, 0, res.stderr)
-        home = self.tmp / "home"
-        script = (
-            home / ".local/share/agent-hub-history-export/agent-hub-history-export.py"
-        )
-        self.assertEqual(script.read_bytes(), SCRIPT.read_bytes())
-        self.assertEqual(
-            (script.parent / NOTIFY.name).read_bytes(), NOTIFY.read_bytes()
-        )
-        for unit in (
-            "agent-hub-history-export.service",
-            "agent-hub-history-export.timer",
-            "agent-hub-history-export-notify@.service",
-        ):
-            self.assertEqual(
-                (home / ".config/systemd/user" / unit).read_bytes(),
-                (PKG / "systemd" / unit).read_bytes(),
-            )
-        self.assertEqual(
-            self.calls(),
-            [
-                "--user daemon-reload",
-                "--user enable --now agent-hub-history-export.timer",
-            ],
-        )
-        again = self.run_install("--no-enable")
-        self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertNotIn("installed ", again.stdout)
-        self.assertEqual(again.stdout.count("unchanged "), 5)
+    def test_retired_default_profile_is_refused(self):
+        """Protects: the retired original profile staying uninstallable by name.
+        Detects: --profile asuspro13 installing the no-config units or enabling a timer.
+        Needs: bash. Breadcrumb: install.sh profile check.
+        """
+        res = self.run_install("--profile", "asuspro13")
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn("unknown profile", res.stderr)
+        self.assertFalse((self.tmp / "home" / ".local").exists())
+        self.assertEqual(self.calls(), [])
 
     def test_missing_env_bash_refuses(self):
         """Protects: never installing a timer that cannot start. Detects: install.sh
         succeeding when env.bash, which the units source for PATH, is absent.
         Needs: bash. Breadcrumb: install.sh preflight."""
-        res = self.run_install(env_bash=False)
+        res = self.run_install("--profile", "work", "--rev", "abc123", env_bash=False)
         self.assertEqual(res.returncode, 1)
         self.assertIn("env.bash is missing", res.stderr)
         self.assertFalse((self.tmp / "home" / ".local").exists())
@@ -1338,8 +1341,9 @@ class InstallTests(TempDirCase):
     def test_work_profile_stages_a_revision_and_enables_nothing(self):
         """Protects: the reviewed revision being staged under its own directory with
         a `current` link, and the Work timer staying disabled until the activation
-        gate. Detects: files placed over the asuspro13 layout, a missing link or
-        windows reader, or any enable/start call. Needs: bash.
+        gate. Detects: files placed over the original flat layout, a missing link,
+        notify script or windows reader, any enable/start call, or a second run that
+        rewrites unchanged files. Needs: bash.
         Breadcrumb: install.sh --profile work, README Work profile.
         """
         res = self.run_install("--profile", "work", "--rev", "abc123")
@@ -1349,6 +1353,7 @@ class InstallTests(TempDirCase):
             (share / "abc123/agent-hub-history-export.py").read_bytes(),
             SCRIPT.read_bytes(),
         )
+        self.assertEqual((share / NOTIFY.name).read_bytes(), NOTIFY.read_bytes())
         self.assertEqual(
             (share / "abc123/windows/Get-UncachedHash.ps1").read_bytes(),
             (PKG / "windows/Get-UncachedHash.ps1").read_bytes(),
@@ -1366,6 +1371,10 @@ class InstallTests(TempDirCase):
             )
         self.assertEqual(self.calls(), ["--user daemon-reload"])
         self.assertIn("NOT enabled", res.stdout)
+        same = self.run_install("--profile", "work", "--rev", "abc123")
+        self.assertEqual(same.returncode, 0, same.stderr)
+        self.assertNotIn("install.sh: installed ", same.stdout)
+        self.assertEqual(same.stdout.count("install.sh: unchanged "), 6)
         windows = self.tmp / "windows-dir"
         again = self.run_install(
             "--profile", "work", "--rev", "abc123", "--windows-dir", str(windows)
@@ -1573,19 +1582,31 @@ class SettingsCase(TempDirCase):
 
 
 class WorkConfigTests(SettingsCase):
-    def test_no_config_keeps_the_asuspro13_deployment(self):
-        """Protects: the existing ASUS service, which passes no --config.
-        Detects: a default that moved off the asuspro13 stores, tools or root.
-        Needs: nothing. Breadcrumb: module defaults, README Work profile.
+    def test_drive_without_config_refuses_without_starting_an_export(self):
+        """Protects: --drive never running on the built-in defaults, which name the
+        original deployment's stores and are retired.
+        Detects: --drive with no --config reaching drive_backup, or refusing silently.
+        Needs: drive_backup replaced by a mock; no stores. Breadcrumb: main --config.
         """
-        self.assertEqual(hx.PSQL[hx.PSQL.index("-p") + 1], "5300")
-        self.assertEqual(
-            hx.DRIVE_CONFIG, Path("/srv/vigil-migration/asuspro13/rclone.conf")
-        )
-        self.assertEqual(hx.RCLONE, "/usr/bin/rclone")
-        self.assertEqual(hx.AGE, "/usr/bin/age")
-        self.assertEqual(hx.UNCACHED, {"mode": "none"})
-        self.assertIsNone(hx.SOURCE_HUB)
+        with (
+            mock.patch.object(hx, "drive_backup") as backup,
+            mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+        ):
+            code = hx.main(["--drive"])
+        self.assertEqual(code, 2)
+        backup.assert_not_called()
+        self.assertIn("--drive needs --config", err.getvalue())
+
+    def test_drive_with_config_still_reaches_the_export(self):
+        """Positive control: a complete config still configures and starts the export.
+        Needs: a tmp config file and drive_backup replaced by a mock.
+        Breadcrumb: main --config, configure.
+        """
+        config = self.write_config(work_config(self.tmp))
+        with mock.patch.object(hx, "drive_backup", return_value=0) as backup:
+            code = hx.main(["--drive", "--config", str(config), "--no-bus"])
+        self.assertEqual(code, 0)
+        backup.assert_called_once_with(True)
 
     def test_config_rebinds_every_endpoint_tool_and_path(self):
         """Protects: running the same helper against the Work stores and tools.
@@ -2547,10 +2568,9 @@ class WorkPackagingTests(TempDirCase):
         self.assertIn("--offline --no-project --with redis", unit)
 
     def test_work_service_passes_an_explicit_config_and_names_no_asus_path(self):
-        """Protects: the Work unit never running on the asuspro13 defaults, and the
-        asuspro13 unit staying byte-for-byte on them. Detects: --config missing from
-        the Work ExecStart, an ASUS path in it, or --config added to the old unit.
-        Needs: unit text only. Breadcrumb: README Work profile.
+        """Protects: the Work unit never running on the retired built-in defaults.
+        Detects: --config missing from the Work ExecStart, or an original-deployment
+        path in it. Needs: unit text only. Breadcrumb: README Work profile.
         """
         work = self.read("agent-hub-history-export-work.service")
         self.assertIn(
@@ -2566,7 +2586,6 @@ class WorkPackagingTests(TempDirCase):
         for text in (work, self.read("agent-hub-history-export-work.timer")):
             self.assertNotIn("/srv/vigil-migration", text)
             self.assertNotIn("asuspro13", text)
-        self.assertNotIn("--config", self.read("agent-hub-history-export.service"))
 
     def test_work_timer_targets_the_work_service_and_is_daily(self):
         """Protects: the staged timer starting the right service. Detects: a timer
