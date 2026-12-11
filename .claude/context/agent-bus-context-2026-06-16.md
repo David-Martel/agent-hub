@@ -31,8 +31,8 @@ SSH mesh, a single shared agent-bus hub on **asuspro13:8400** that ALL nodes
 
 ## Host / Fleet Changes (NOT in git — machine state)
 
-- **dtm-p1gen7 AgentHub**: remote-enabled (`0.0.0.0:8400`, ALLOW_REMOTE, bearer auth via NSSM); Redis/PG stay loopback. Then **clients repointed to asus hub** (see decisions).
-- **Firewall (dtm)**: rules "fleet SSH 22 (LAN+p2p)" and "agent-bus HTTP 8400 (LAN+p2p)" scoped to 192.168.50.0/24 + 10.60.0.0/16 + 10.55.152/153, profile Any.
+- **dtm-p1gen7 AgentHub**: remote-enabled (`:8400` on the LAN address, ALLOW_REMOTE, bearer auth via NSSM); Redis/PG stay loopback. Then **clients repointed to asus hub** (see decisions).
+- **Firewall (dtm)**: rules "fleet SSH 22 (LAN+p2p)" and "agent-bus HTTP 8400 (LAN+p2p)" scoped to the lab LAN and p2p subnets (see local config), profile Any.
 - **SSH**: canonical fleet key `~/.ssh/id_ed25519` (= BW `ssh:David-Martel:fleet-ed25519`); enrolled on spark-3066; `~/.ssh/config` fleet Host entries added. Full 12-pair mesh works.
 - **dtm clients repointed** to `http://asuspro13.local:8400`: config.json, .claude/mcp.json, .codex/config.toml, .gemini/settings.json, .claude.json (stdio→http). Shared fleet token (sha256 43c34a60…).
 - **Binaries**: dtm `~/bin/*` real files + `~/.local/bin/*` symlinks→`~/bin`; both sparks `~/.local/bin` at v0.5.0. spark-3066 has repo clone at `~/src/agent-hub`.

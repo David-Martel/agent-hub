@@ -8,7 +8,7 @@ there, because the setup was done by hand. Check live state before relying on it
 - Windows service `AgentHub` through NSSM: LocalSystem, automatic start, restarts on exit.
 - Binary `C:\ProgramData\AgentHub\bin\agent-bus-http.exe --port 8400`. Logs in `C:\ProgramData\AgentHub\logs`.
 - Config `C:\ProgramData\AgentHub\config.json`, readable by administrators only. It holds the hub's auth token.
-- Identity `dtm-work`, URL `http://100.64.0.2:8400`. Firewall rule `AgentHub 8400 tailnet` allows `100.64.0.0/10` only.
+- Identity `dtm-work`, URL `http://dtm-work:8400`. Firewall rule `AgentHub 8400 tailnet` allows `100.64.0.0/10` only.
 - Stores: PostgreSQL 18 on `127.0.0.1:5432` (not the fleet's usual 5300), database `redis_backend`; Redis on
   `127.0.0.1:6380`. The database from before the move is kept as `redis_backend_pre_move_20261104`.
 - Cloud sync is off until a hub token for dtm-work is minted.

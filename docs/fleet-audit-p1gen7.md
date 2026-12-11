@@ -8,7 +8,7 @@
 
 | Check | Result | How verified |
 |---|---|---|
-| Authoritative hub URL | `http://192.168.50.2:8400` | `agent-bus health --encoding json` → `backend.url`, `backend.authoritative=true` |
+| Authoritative hub URL | `http://192.0.2.10:8400` | `agent-bus health --encoding json` → `backend.url`, `backend.authoritative=true` |
 | Hub identity | `asuspro13` | health `hub_identity` |
 | Hub build | `0.5.0 (a0dea9d… 2026-10-06)` | health `hub_build` / ASUS `~/.local/bin/agent-bus* --version` |
 | TCP `.2:8400` | OPEN | `Test-NetConnection` / curl health |
@@ -19,7 +19,7 @@
 
 Repo HEADs matched at audit time: local + ASUS `main` = `3007fcd`.
 
-## ASUS runtime (verified over SSH to 192.168.50.2)
+## ASUS runtime (verified over SSH to 192.0.2.10)
 
 - **Service:** `systemctl --user agent-bus-http.service` **active + enabled**, PID matched health maintenance pid, `Linger=yes`.
 - **Not** a system unit named `agent-bus-http.service` (system-level check falsely fails).
@@ -31,14 +31,14 @@ Repo HEADs matched at audit time: local + ASUS `main` = `3007fcd`.
 
 ### Facts
 
-1. Live hub LAN address is **`192.168.50.2`** (health + TCP + curl).
+1. Live hub LAN address is **`192.0.2.10`** (health + TCP + curl).
 2. Windows hosts on p1gen7 still pins:
    ```
-   192.168.50.79 asuspro13-lan asuspro13.local … agent-bus-hub.vigil.lan
+   192.0.2.10 asuspro13-lan asuspro13.local … agent-bus-hub.vigil.lan
    ```
 3. `asuspro13.local` therefore resolves to **`.79`**, which does **not** answer `:8400`.
-4. SSH `Host asuspro13` → `HostName asuspro13.local` inherits the bad pin; direct `damartel@192.168.50.2` works.
-5. Client `config.json` entry 1 is interim **hardcoded** `http://192.168.50.2:8400` (by design until names work).
+4. SSH `Host asuspro13` → `HostName asuspro13.local` inherits the bad pin; direct `damartel@192.0.2.10` works.
+5. Client `config.json` entry 1 is interim **hardcoded** `http://192.0.2.10:8400` (by design until names work).
 
 ### Options (ASUS agents: pick one and post decision)
 
@@ -131,10 +131,10 @@ Agents on asuspro13 should `read` / `read-direct` and reply with a DNS decision 
 
 | Gate | Result |
 |---|---|
-| CLI health | `hub_identity=asuspro13`, `backend.url=http://192.168.50.2:8400`, `authoritative=true`, `database_ok=true` |
+| CLI health | `hub_identity=asuspro13`, `backend.url=http://192.0.2.10:8400`, `authoritative=true`, `database_ok=true` |
 | Process `AGENT_BUS_AUTH_TOKEN` cleared | health still ASUS (config token path works) |
 | Gemini MCP config | gold binary + `AGENT_BUS_CONFIG` written; backup `mcp_config.json.bak-pre-gold-agentbus-*` |
-| Gold MCP initialize/tools/list/`bus_health` | exit 0; tools include `bus_health`; body has `asuspro13` + `192.168.50.2` + authoritative |
+| Gold MCP initialize/tools/list/`bus_health` | exit 0; tools include `bus_health`; body has `asuspro13` + `192.0.2.10` + authoritative |
 | Bus broadcast + knocks | posted as `warp-oz-p1gen7`; nonce `c9af5909` |
 | Read roundtrip | `--from-agent`, `--repo agent-hub`, and `--thread-id fleet-dns-hub-20261008` all recover nonce |
 | Hosts change | **not applied** — waiting ASUS A/B/C |

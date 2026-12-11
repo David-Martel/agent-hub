@@ -1,0 +1,29 @@
+# Allowlist for tests/no_real_addresses.rs.
+#
+# Format: <path relative to crates/agent-bus-core><TAB><IPv4 literal><TAB><reason>
+#
+# Why this file exists: the public-host classifier (`is_public_https_target`)
+# and the tailnet link classifier must be tested at the edges of the private,
+# link-local and shared-address ranges (RFC 1918, RFC 3927, RFC 6598). The
+# RFC 5737 documentation ranges are public by definition, so they cannot stand
+# in for those edges. Each entry below is a range-boundary value, never a host
+# address. Do not add a value that identifies a real host; read such values
+# from ~/.config/agent-bus/config.json instead.
+#
+# An entry that no longer matches a source line fails the guard, so delete
+# entries when the test that needed them goes away.
+src/hub_candidates.rs	10.0.0.1	RFC 1918 10.0.0.0/8 lower edge: private host, and userinfo-confusion control
+src/hub_candidates.rs	11.0.0.1	first address above 10.0.0.0/8: must classify public
+src/hub_candidates.rs	172.15.255.255	last address below 172.16.0.0/12: must classify public
+src/hub_candidates.rs	172.16.0.1	RFC 1918 172.16.0.0/12 lower edge: private
+src/hub_candidates.rs	172.31.255.255	RFC 1918 172.16.0.0/12 upper edge: private
+src/hub_candidates.rs	172.32.0.1	first address above 172.16.0.0/12: must classify public
+src/hub_candidates.rs	192.168.255.255	RFC 1918 192.168.0.0/16 upper edge: private
+src/hub_candidates.rs	192.169.0.1	first address above 192.168.0.0/16: must classify public
+src/hub_candidates.rs	169.254.10.20	RFC 3927 link-local representative: private
+src/hub_candidates.rs	100.63.255.255	last address below 100.64.0.0/10: must classify public
+src/hub_candidates.rs	100.127.255.255	RFC 6598 100.64.0.0/10 upper edge: private
+src/hub_candidates.rs	100.128.0.1	first address above 100.64.0.0/10: must classify public
+src/link_route.rs	100.127.255.255	RFC 6598 100.64.0.0/10 upper edge: a URL on it must classify as a tailnet link
+src/hub.rs	10.0.0.1	RFC 1918 host: plain-HTTP hub routes only receive the global credential on private addresses, so documentation addresses (public by class) skip the probe
+src/hub.rs	192.168.1.9	RFC 1918 host: second private route in the same routing fixtures

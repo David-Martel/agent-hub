@@ -41,7 +41,7 @@ AGENT_BUS_ALLOW_REMOTE=true
 AGENT_BUS_AUTH_TOKEN=<token>          # currently <REDACTED-TOKEN>... — read from vault/env, never hard-coded in JSON
 AGENT_BUS_HTTP_PORT=8400
 ```
-**Why `0.0.0.0` and not `192.168.50.79`:** The Rust code constructs the bind address as `format!("{bind_host}:{port}"...
+**Why `0.0.0.0` and not `192.0.2.10`:** The Rust code constructs the bind address as `format!("{bind_host}:{port}"...
 **Why `127.0.0.1` for Redis and PostgreSQL, not `localhost`:** The Redis bind confirmed as `127.0.0.1:6380` (IPv4 onl...
 **Client-side:** Every MCP client should reference the bus via a hostname or env var, not a numeric IP:
 ```
@@ -138,7 +138,7 @@ tool_timeout_sec = 60
 ```json
 "agent-bus": {
   "type": "http",
-  "url": "http://192.168.50.79:8400/mcp",
+  "url": "http://192.0.2.10:8400/mcp",
   "headers": { "Authorization": "Bearer <REDACTED-TOKEN>..." }
 }
 ```
@@ -159,7 +159,7 @@ tool_timeout_sec = 60
 }
 ```
 **Rationale (three sub-reasons):**
-1. **Eliminate hard-coded IP** — `192.168.50.79` violates the CLAUDE.md rule ("never numeric loopback/external IP") a...
+1. **Eliminate hard-coded IP** — `192.0.2.10` violates the CLAUDE.md rule ("never numeric loopback/external IP") a...
 2. **Prefer stdio over HTTP** — stdio MCP is the canonical recommendation in `MCP_CONFIGURATION.md` for Claude Code/D...
 3. **Eliminate hard-coded auth token** — token should come from the environment (`${env:AGENT_BUS_AUTH_TOKEN}`) not b...
 If HTTP transport must be kept (e.g., Claude is running on a different machine), change only the `url`:
@@ -171,7 +171,7 @@ If HTTP transport must be kept (e.g., Claude is running on a different machine),
 **Current:**
 ```json
 "agent-bus": {
-  "httpUrl": "http://192.168.50.79:8400/mcp",
+  "httpUrl": "http://192.0.2.10:8400/mcp",
   "headers": { "Authorization": "Bearer <REDACTED-TOKEN>..." }
 }
 ```

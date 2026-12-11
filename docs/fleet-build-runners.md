@@ -155,10 +155,10 @@ fixture network identity. A tag name or the presence of Wine alone does not
 qualify an image. Do not add the label before the receipt is accepted.
 
 The safe L0 is a persistent, runner-local cache at
-`~/.cache/sccache/agent-hub/native-0.19`. Spark jobs add the private-QSFP Redis endpoint at
-`10.55.152.2:6381` as L1 through `SCCACHE_MULTILEVEL_CHAIN=disk,redis`. The
-setup script probes the endpoint and falls back to disk-only caching if it is
-unreachable. Do **not** share `CARGO_TARGET_DIR` between
+`~/.cache/sccache/agent-hub/native-0.19`. ARM64 jobs add a shared Redis endpoint as L1 through `SCCACHE_MULTILEVEL_CHAIN=disk,redis`
+only when the runner exports `AGENT_HUB_SCCACHE_REDIS_ENDPOINT` (`redis://host:port`); the
+repository holds no default. The setup script probes the endpoint and falls back to disk-only
+caching if it is unset or unreachable. Do **not** share `CARGO_TARGET_DIR` between
 machines or architectures. Rust target directories contain architecture- and
 toolchain-specific build state and are not a network cache protocol.
 
