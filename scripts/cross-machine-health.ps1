@@ -16,17 +16,18 @@
 # TODO ("extend spark-preflight with agent-bus endpoint/CLI/presence checks").
 #
 # Usage:
-#   pwsh -NoLogo -NoProfile -File scripts/cross-machine-health.ps1
-#   pwsh -NoLogo -NoProfile -File scripts/cross-machine-health.ps1 -Hosts asuspro13.local,spark-0060.local
-#   pwsh -NoLogo -NoProfile -File scripts/cross-machine-health.ps1 -Strict   # exit 1 if any host's /health != 200
-#   $env:AGENT_BUS_AUTH_TOKEN='...'; pwsh ... -CheckAuth   # also test authenticated /messages
+#   pwsh -NoLogo -NoProfile -File scripts/cross-machine-health.ps1 -Hosts <hub-host>,<other-host>
+#   pwsh -NoLogo -NoProfile -File scripts/cross-machine-health.ps1 -Hosts <hub-host> -Strict   # exit 1 if any host's /health != 200
+#   $env:AGENT_BUS_AUTH_TOKEN='...'; pwsh ... -Hosts <hub-host> -CheckAuth   # also test authenticated /messages
 #
 # Exit codes: 0 = all probed hosts healthy (or non-strict); 1 = a required host failed (-Strict).
 
 [CmdletBinding()]
 param(
-    # Default host set mirrors the vigil-net topology. Override for other fleets.
-    [string[]]$Hosts = @('asuspro13.local', 'spark-0060.local', 'spark-3066.local'),
+    # No default: the former default set (asuspro13 and the two DGX Sparks) left the fleet,
+    # and real host names stay out of source. Name the hosts to probe.
+    [Parameter(Mandatory = $true)]
+    [string[]]$Hosts,
     [int]$Port = 8400,
     [string]$Token = $env:AGENT_BUS_AUTH_TOKEN,
     [switch]$CheckAuth,

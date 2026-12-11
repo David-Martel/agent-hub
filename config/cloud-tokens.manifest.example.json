@@ -46,20 +46,6 @@
       "purpose": "CLI/MCP on p1gen7 against cloud candidate"
     },
     {
-      "id": "agent-claude-asus",
-      "role": "agent",
-      "agent": "claude",
-      "host": "asuspro13",
-      "purpose": "Claude on ASUS cloud path"
-    },
-    {
-      "id": "agent-codex-asus",
-      "role": "agent",
-      "agent": "codex",
-      "host": "asuspro13",
-      "purpose": "Codex on ASUS cloud path"
-    },
-    {
       "id": "agent-codex-carbon",
       "role": "agent",
       "agent": "codex-carbon-fleet",
