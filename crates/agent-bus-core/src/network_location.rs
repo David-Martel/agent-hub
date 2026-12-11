@@ -19,7 +19,7 @@
 //!
 //! ```json
 //! "network_locations": [
-//!   {"name": "lab-fabric", "cidrs": ["10.60.0.0/16"]},
+//!   {"name": "lab-fabric", "cidrs": ["198.51.100.0/24"]},
 //!   {"name": "campus", "dns_suffixes": ["example.edu"]},
 //!   {"name": "home", "dns_suffixes": ["home.example.com"]}
 //! ]
@@ -37,7 +37,7 @@ use crate::hub_candidates::HubCandidate;
 /// Environment variable that replaces detection with an explicit site list.
 pub const LOCATION_OVERRIDE_ENV: &str = "AGENT_BUS_NETWORK_LOCATION";
 
-/// An IP prefix such as `10.60.0.0/16` or `fd00::/8`.
+/// An IP prefix such as `198.51.100.0/24` or `2001:db8::/32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cidr {
     network: IpAddr,
@@ -510,7 +510,7 @@ mod tests {
 
     fn rules() -> Vec<LocationRule> {
         parse_location_rules(&json!([
-            {"name": "lab-fabric", "cidrs": ["10.60.0.0/16"]},
+            {"name": "lab-fabric", "cidrs": ["198.51.100.0/24"]},
             {"name": "campus", "dns_suffixes": ["Example.EDU."]},
             {"name": "home", "dns_suffixes": ["home.example.com"]}
         ]))
@@ -541,18 +541,18 @@ mod tests {
 
     #[test]
     fn cidr_parsing_masks_and_matches_by_family() {
-        let cidr = Cidr::parse("10.60.4.9/16").expect("cidr");
-        assert!(cidr.contains("10.60.250.1".parse().expect("ip")));
-        assert!(!cidr.contains("10.61.0.1".parse().expect("ip")));
-        assert!(!cidr.contains("::ffff:10.60.0.1".parse().expect("ip")));
+        let cidr = Cidr::parse("198.51.100.9/28").expect("cidr");
+        assert!(cidr.contains("198.51.100.14".parse().expect("ip")));
+        assert!(!cidr.contains("198.51.100.16".parse().expect("ip")));
+        assert!(!cidr.contains("::ffff:198.51.100.1".parse().expect("ip")));
         assert!(
             Cidr::parse("0.0.0.0/0")
                 .expect("any")
-                .contains("8.8.8.8".parse().expect("ip"))
+                .contains("203.0.113.8".parse().expect("ip"))
         );
-        let v6 = Cidr::parse("fd00::/8").expect("v6");
-        assert!(v6.contains("fd12::1".parse().expect("ip")));
-        for bad in ["10.0.0.0", "10.0.0.0/33", "x/8", "::/129", "10.0.0.0/-1"] {
+        let v6 = Cidr::parse("2001:db8::/32").expect("v6");
+        assert!(v6.contains("2001:db8:1::1".parse().expect("ip")));
+        for bad in ["192.0.2.0", "192.0.2.0/33", "x/8", "::/129", "192.0.2.0/-1"] {
             assert!(Cidr::parse(bad).is_err(), "{bad} must be rejected");
         }
     }
@@ -562,12 +562,12 @@ mod tests {
         for bad in [
             json!({}),
             json!([{"name": "x"}]),
-            json!([{"name": "", "cidrs": ["10.0.0.0/8"]}]),
-            json!([{"name": "has space", "cidrs": ["10.0.0.0/8"]}]),
-            json!([{"name": "x", "cidrs": ["10.0.0.0/8"], "extra": 1}]),
-            json!([{"name": "x", "cidrs": "10.0.0.0/8"}]),
+            json!([{"name": "", "cidrs": ["192.0.2.0/24"]}]),
+            json!([{"name": "has space", "cidrs": ["192.0.2.0/24"]}]),
+            json!([{"name": "x", "cidrs": ["192.0.2.0/24"], "extra": 1}]),
+            json!([{"name": "x", "cidrs": "192.0.2.0/24"}]),
             json!([{"name": "x", "dns_suffixes": [" "]}]),
-            json!([{"name": "x", "cidrs": ["10.0.0.0/8"]}, {"name": "x", "cidrs": ["10.1.0.0/16"]}]),
+            json!([{"name": "x", "cidrs": ["192.0.2.0/24"]}, {"name": "x", "cidrs": ["203.0.113.0/24"]}]),
         ] {
             assert!(
                 parse_location_rules(&bad).is_err(),
@@ -580,13 +580,13 @@ mod tests {
     #[test]
     fn detection_matches_cidrs_and_dns_suffix_boundaries() {
         let rules = rules();
-        let fabric = network(&["10.60.4.5"], &[]);
+        let fabric = network(&["198.51.100.7"], &[]);
         assert_eq!(
             current_locations(&rules, &fabric),
             Some(vec!["lab-fabric".to_owned()])
         );
         let roaming = network(
-            &["35.7.14.208", "10.10.15.38"],
+            &["203.0.113.10", "203.0.113.20"],
             &["ads.Example.edu", "lan.home.example.com."],
         );
         assert_eq!(
@@ -600,13 +600,13 @@ mod tests {
 
     #[test]
     fn detection_is_off_without_rules_or_override() {
-        let probe = network(&["10.60.4.5"], &["example.edu"]);
+        let probe = network(&["198.51.100.7"], &["example.edu"]);
         assert_eq!(current_locations(&[], &probe), None);
     }
 
     #[test]
     fn override_replaces_detection_even_without_rules() {
-        let mut probe = network(&["10.60.4.5"], &[]);
+        let mut probe = network(&["198.51.100.7"], &[]);
         probe.override_value = Some(" campus, campus ,bad name, home ".to_owned());
         assert_eq!(
             current_locations(&[], &probe),
@@ -686,8 +686,8 @@ mod tests {
     #[test]
     fn fingerprint_ignores_order_duplicates_and_host_bits() {
         // Why: DHCP renewals and v6 privacy rotation must not look like a new network.
-        let a = network(&["192.168.50.7", "10.60.0.2"], &[]).prefixes();
-        let b = network(&["10.60.0.9", "192.168.50.200", "192.168.50.7"], &[]).prefixes();
+        let a = network(&["192.0.2.7", "198.51.100.7"], &[]).prefixes();
+        let b = network(&["198.51.100.9", "192.0.2.200", "192.0.2.7"], &[]).prefixes();
         assert_eq!(network_fingerprint(&a), network_fingerprint(&b));
     }
 
@@ -698,8 +698,8 @@ mod tests {
     #[test]
     fn fingerprint_changes_when_an_attachment_appears_or_disappears() {
         // Why: plugging in a Thunderbolt/USB-C Ethernet link must trigger a re-probe.
-        let lan = network(&["192.168.50.7"], &[]).prefixes();
-        let lan_and_fabric = network(&["192.168.50.7", "10.60.0.2"], &[]).prefixes();
+        let lan = network(&["192.0.2.7"], &[]).prefixes();
+        let lan_and_fabric = network(&["192.0.2.7", "198.51.100.7"], &[]).prefixes();
         assert_ne!(
             network_fingerprint(&lan),
             network_fingerprint(&lan_and_fabric)

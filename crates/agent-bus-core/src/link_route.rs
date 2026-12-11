@@ -600,7 +600,10 @@ mod tests {
             let route = candidate("http://h:1", HubRole::Fallback, &[site]);
             assert_eq!(LinkClass::of(&route), class, "{site}");
         }
-        for url in ["http://100.64.0.3:8400", "http://host.tail1234.ts.net:8400"] {
+        for url in [
+            "http://100.127.255.255:8400",
+            "http://host.tail1234.ts.net:8400",
+        ] {
             let route = candidate(url, HubRole::Fallback, &[]);
             assert_eq!(LinkClass::of(&route), LinkClass::Tailnet, "{url}");
         }

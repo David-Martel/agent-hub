@@ -53,14 +53,14 @@ pub struct ConfigFile {
     /// Optional HTTP server URL for client mode.  When set, CLI commands route
     /// through this HTTP server instead of connecting to Redis directly.
     ///
-    /// Example: `"http://192.168.1.100:8400"`
+    /// Example: `"http://192.0.2.10:8400"`
     pub server_url: Option<String>,
     /// Optional ORDERED list of candidate hub URLs, tried in order (e.g. a
     /// fleet p2p name, then a LAN name, then a tailnet name, then a future
     /// always-reachable cloud URL). Takes priority over `server_url` as a
     /// whole tier; `server_url` remains a single-entry convenience alias.
     ///
-    /// Example: `["http://10.60.4.2:8400", "http://asuspro13.local:8400", "http://100.64.0.3:8400"]`
+    /// Example: `["http://192.0.2.10:8400", "http://hub-b.example:8400", "http://198.51.100.10:8400"]`
     #[serde(
         default,
         deserialize_with = "crate::hub_candidates::deserialize_candidate_value"
@@ -799,7 +799,7 @@ pub struct Settings {
     ///
     /// First URL from the resolved candidate tier; see `hub_candidates`.
     ///
-    /// Example values: `"http://localhost:8400"`, `"http://192.168.1.100:8400"`
+    /// Example values: `"http://localhost:8400"`, `"http://192.0.2.10:8400"`
     pub server_url: Option<String>,
     /// Ordered compatibility URL projection of the resolved candidate tier.
     /// [`crate::hub::resolve_configured_hub`] uses each candidate's credential
@@ -2459,18 +2459,124 @@ mod tests {
         });
     }
 
+    /// Why: owner policy (2026-12-10) keeps real fleet addresses out of the repository, so hub
+    /// candidates and site rules must come only from `config.json`. This pins the contract for a
+    /// configured host, with documentation values standing in for the real ones.
+    /// Detects: a built-in candidate or rule leaking in, or the loader dropping a configured one.
+    /// Needs: a private temp config file; no process environment, so it cannot race other tests.
+    /// Breadcrumb: `load_settings_config_reporting_at`, `resolve_candidate_tiers`,
+    /// `resolve_location_settings`.
+    #[test]
+    fn configured_host_gets_exactly_the_candidates_and_sites_from_config_json() {
+        use crate::hub_candidates::HubRole;
+        let directory = tempfile::tempdir().expect("private config directory");
+        let path = directory.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "server_urls": [
+                    {"url":"http://192.0.2.10:8400","role":"authoritative",
+                     "hub":"fixture-hub","sites":["lab-fabric"]},
+                    {"url":"http://198.51.100.20:8400","sites":["campus"]},
+                    {"url":"https://cloud.example.com","role":"cloud"}
+                ],
+                "network_locations": [
+                    {"name":"lab-fabric","cidrs":["198.51.100.0/24"]},
+                    {"name":"campus","dns_suffixes":["campus.example"]}
+                ]
+            }"#,
+        )
+        .expect("fixture config");
+        let (cfg, created) = load_settings_config_reporting_at(&path);
+        assert!(
+            !created,
+            "an existing config is never replaced by a starter"
+        );
+        let (candidates, hub_error) = resolve_candidate_tiers(&cfg, None, None, None);
+        let (site_rules, location_error) = resolve_location_settings(&cfg);
+        assert_eq!((hub_error, location_error), (None, None));
+        let urls: Vec<&str> = candidates
+            .iter()
+            .map(|candidate| candidate.url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "http://192.0.2.10:8400",
+                "http://198.51.100.20:8400",
+                "https://cloud.example.com"
+            ]
+        );
+        let candidate_roles: Vec<HubRole> =
+            candidates.iter().map(|candidate| candidate.role).collect();
+        assert_eq!(
+            candidate_roles,
+            [HubRole::Authoritative, HubRole::Fallback, HubRole::Cloud]
+        );
+        assert_eq!(candidates[0].hub.as_deref(), Some("fixture-hub"));
+        assert_eq!(candidates[0].sites, ["lab-fabric"]);
+        let sites: Vec<&str> = site_rules.iter().map(|rule| rule.name.as_str()).collect();
+        assert_eq!(sites, ["lab-fabric", "campus"]);
+    }
+
+    /// Why: an unconfigured build must carry no real addresses, and must degrade to documented
+    /// local mode instead of reaching for a built-in hub. Detects: any default hub candidate,
+    /// site rule, or non-loopback host in the starter config.
+    /// Needs: a temp directory with no config file, so the loader writes the starter.
+    /// Breadcrumb: `maybe_write_default_config`, `local_mode_notice`, `resolve_candidate_tiers`.
+    #[test]
+    fn unconfigured_build_has_no_hub_candidates_sites_or_real_addresses() {
+        let directory = tempfile::tempdir().expect("private config directory");
+        let path = directory.path().join("config.json");
+        assert!(!path.exists(), "fixture must start unconfigured");
+        let (cfg, created) = load_settings_config_reporting_at(&path);
+        assert!(created, "an absent config is initialized with a starter");
+        let (candidates, hub_error) = resolve_candidate_tiers(&cfg, None, None, None);
+        let (site_rules, location_error) = resolve_location_settings(&cfg);
+        assert_eq!(candidates.len(), 0, "no built-in hub candidate");
+        assert_eq!(site_rules.len(), 0, "no built-in site rule");
+        assert_eq!((hub_error, location_error), (None, None));
+        assert_eq!(cfg.server_url, None);
+        assert!(cfg.server_urls.is_none());
+        assert!(cfg.network_locations.is_none());
+        // With no candidate from any tier the caller warns that LOCAL mode was chosen.
+        assert!(local_mode_notice(Some(&path), candidates.len()).is_some());
+        // The starter just written must name no host beyond loopback.
+        let starter: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("starter written"))
+                .expect("starter is JSON");
+        let mut hosts = Vec::new();
+        for value in starter.as_object().expect("starter object").values() {
+            if let Some(text) = value.as_str()
+                && let Ok(url) = url::Url::parse(text)
+                && let Some(host) = url.host_str()
+            {
+                hosts.push(host.to_owned());
+            }
+        }
+        assert!(!hosts.is_empty(), "the check must see the starter URLs");
+        assert!(
+            hosts
+                .iter()
+                .all(|host| host == "127.0.0.1" || host == "localhost"),
+            "starter hosts: {hosts:?}"
+        );
+    }
+
     #[test]
     fn server_urls_parses_comma_separated_list_and_trims_entries() {
         with_server_url_env(
-            Some(" http://10.60.4.2:8400 , http://asuspro13.local:8400,http://100.64.0.3:8400 "),
+            Some(
+                " http://192.0.2.10:8400 , http://asuspro13.local:8400,http://198.51.100.10:8400 ",
+            ),
             None,
             || {
                 assert_eq!(
                     resolve_server_url_list(&ConfigFile::default()),
                     vec![
-                        "http://10.60.4.2:8400".to_owned(),
+                        "http://192.0.2.10:8400".to_owned(),
                         "http://asuspro13.local:8400".to_owned(),
-                        "http://100.64.0.3:8400".to_owned(),
+                        "http://198.51.100.10:8400".to_owned(),
                     ]
                 );
             },

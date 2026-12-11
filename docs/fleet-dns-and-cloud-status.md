@@ -40,7 +40,7 @@ separate credential and store (`AGENT_BUS_TOKENS`, never on-site hub token).
 | Cloudflare MCP / sync | Incomplete — MCP often 501; no local `cloud-token`; #110 not merged |
 | Hosts pin drift | **Was** `.79` while hub on `.2` — **temporarily fixed on p1gen7** to `.2` for `asuspro13.local` / `agent-bus-hub.vigil.lan` |
 | Name-first client config | Applied on p1gen7; health selects `http://agent-bus-hub.vigil.lan:8400` |
-| Headscale MagicDNS as sole long-term LAN | Documented; keep VPN name `asuspro13.vpn.dtmventures.com` (100.64.0.3) as optional candidate once verified on-path |
+| Headscale MagicDNS as sole long-term LAN | Documented; keep VPN name `asuspro13.vpn.dtmventures.com` (a tailnet address kept in local config) as optional candidate once verified on-path |
 
 ## p1gen7 temporary hosts change (receipt)
 

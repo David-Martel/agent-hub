@@ -35,7 +35,10 @@ if (-not $env:AGENT_BUS_DATABASE_URL) {
 if (-not $env:AGENT_BUS_SERVER_HOST) {
     $env:AGENT_BUS_SERVER_HOST = "localhost"
 }
-if (-not $env:AGENT_BUS_SERVER_URL -or $env:AGENT_BUS_SERVER_URL -eq "http://192.168.50.79:8400") {
+# Only an unset URL falls back to the local hub. The wrapper no longer compares the variable with a
+# retired hub address: real addresses are read from ~/.config/agent-bus/config.json (server_urls), never
+# written into this repository. Clear a stale AGENT_BUS_SERVER_URL in the environment instead.
+if (-not $env:AGENT_BUS_SERVER_URL) {
     $env:AGENT_BUS_SERVER_URL = "http://localhost:8400"
 }
 

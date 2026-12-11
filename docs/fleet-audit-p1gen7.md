@@ -34,7 +34,7 @@ Repo HEADs matched at audit time: local + ASUS `main` = `3007fcd`.
 1. Live hub LAN address is **`192.168.50.2`** (health + TCP + curl).
 2. Windows hosts on p1gen7 still pins:
    ```
-   192.168.50.79 asuspro13-lan asuspro13.local … agent-bus-hub.vigil.lan
+   192.0.2.10 asuspro13-lan asuspro13.local … agent-bus-hub.vigil.lan
    ```
 3. `asuspro13.local` therefore resolves to **`.79`**, which does **not** answer `:8400`.
 4. SSH `Host asuspro13` → `HostName asuspro13.local` inherits the bad pin; direct `damartel@192.168.50.2` works.
