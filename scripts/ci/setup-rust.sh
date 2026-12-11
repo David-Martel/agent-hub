@@ -15,18 +15,20 @@ export SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-4231}"
 export SCCACHE_REDIS_KEY_PREFIX="${SCCACHE_REDIS_KEY_PREFIX:-agent-hub:${RUNNER_ARCH:-unknown}:v2:}"
 export SCCACHE_REDIS_EXPIRATION="${SCCACHE_REDIS_EXPIRATION:-1209600}"
 
-# The Spark pair exposes an unauthenticated Redis cache only on its private
-# QSFP link. Prefer it for ARM64 fleet jobs, but never make cache availability
-# a build prerequisite. Other targets remain local-cache-only.
-redis_endpoint="${AGENT_HUB_SCCACHE_REDIS_ENDPOINT:-redis://10.55.152.2:6381}"
+# An optional shared Redis cache tier for ARM64 fleet jobs. The endpoint is never
+# built in: a runner opts in by exporting AGENT_HUB_SCCACHE_REDIS_ENDPOINT
+# (redis://host:port) in its own environment, so no host address lives in this
+# repository. Cache availability is never a build prerequisite, and every other
+# runner stays local-cache-only.
+redis_endpoint="${AGENT_HUB_SCCACHE_REDIS_ENDPOINT:-}"
 redis_address="${redis_endpoint#redis://}"
 redis_host="${redis_address%%:*}"
 redis_port="${redis_address##*:}"
-if [[ "${RUNNER_ARCH:-}" == "ARM64" ]] &&
+if [[ -n "$redis_endpoint" && "${RUNNER_ARCH:-}" == "ARM64" ]] &&
    timeout 2 bash -c "</dev/tcp/${redis_host}/${redis_port}" >/dev/null 2>&1; then
   export SCCACHE_MULTILEVEL_CHAIN="disk,redis"
   export SCCACHE_REDIS_ENDPOINT="$redis_endpoint"
-  echo "Spark multilevel cache enabled (runner-local disk, then QSFP Redis)"
+  echo "Multilevel cache enabled (runner-local disk, then shared Redis)"
 else
   unset SCCACHE_MULTILEVEL_CHAIN SCCACHE_REDIS_ENDPOINT
   echo "Remote cache unavailable or not applicable; using runner-local disk cache"

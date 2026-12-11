@@ -152,8 +152,8 @@ UMich networks often block high-port/STUN **UDP**, leaving **DERP-over-443**
 
 | Path | When | agent-bus candidate |
 |---|---|---|
-| Lab LAN name | `192.168.50.0/24` | `http://agent-bus-hub.vigil.lan:8400` |
-| Fabric p2p | `10.60.0.0/16` | `http://asuspro13-p2p-<peer>:8400` |
+| Lab LAN name | `198.51.100.0/24` | `http://agent-bus-hub.vigil.lan:8400` |
+| Fabric p2p | `203.0.113.0/24` | `http://asuspro13-p2p-<peer>:8400` |
 | Campus / VPN | umich.edu suffix | `http://127.0.0.1:18480` SSH forward to hub |
 | Tailnet / Headscale | `*.vpn.dtmventures.com` / MagicDNS | Prefer TCP/443 DERP; optional hub URL once path proven |
 | World off-site | no on-site path | `https://agentbus.dtmventures.com` cloud role |

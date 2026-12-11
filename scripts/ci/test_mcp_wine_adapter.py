@@ -55,7 +55,7 @@ class AdmissionControls(unittest.TestCase):
         for value in (
             "http://localhost:8400",
             "http://localhost",
-            "http://192.168.50.2:1",
+            "http://198.51.100.20:1",
             "http://127.0.0.1:1",
             "https://localhost:1",
             "http://user:secret@localhost:1",

@@ -31,7 +31,7 @@
     How long to wait for the forwarded /health (default 20).
 
 .EXAMPLE
-    ./scripts/agent-bus-tunnel.ps1 -Jump jump-alias -Target 10.0.0.1:8400
+    ./scripts/agent-bus-tunnel.ps1 -Jump jump-alias -Target hub.example:8400
 #>
 [CmdletBinding()]
 param(
