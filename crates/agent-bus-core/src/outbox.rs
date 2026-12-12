@@ -806,7 +806,12 @@ impl Journal {
         Ok(())
     }
 
-    /// Flush in sequence; a retryable or indeterminate claim stops the queue.
+    /// Flush in sequence; a retryable or indeterminate request stops the queue.
+    ///
+    /// Order is kept on purpose: a later request never overtakes an earlier one
+    /// the authority has not settled. The exception is an attempted claim whose
+    /// own `expires_ms` has passed and whose replay is indeterminate; it is
+    /// settled as expired so it cannot hold the queue indefinitely.
     ///
     /// # Errors
     /// Durable settlement failure; retain the same ID for subsequent replay.
@@ -873,6 +878,23 @@ impl Journal {
                     report.superseded += 1;
                 }
                 Ok(ReplayResponse::Pending) | Err(ReplayFailure::Transport) => {
+                    // The authority was asked first, so a cached outcome still
+                    // wins. Only an indeterminate answer for a claim past its
+                    // own deadline is retired: the lease the hub grants is
+                    // capped at `expires_ms`, so no grant can outlive it, and
+                    // the request is never re-sent. Presence is excluded on
+                    // purpose, as its identity repairs PostgreSQL history.
+                    if request.operation == Operation::ClaimRequest
+                        && request.expires_ms != 0
+                        && now_ms >= request.expires_ms
+                    {
+                        self.settle(&request, Disposition::Expired)?;
+                        report
+                            .dispositions
+                            .insert(request.request_id, Disposition::Expired);
+                        report.expired += 1;
+                        continue;
+                    }
                     report.blocked_request = Some(request.request_id);
                     break;
                 }
@@ -1420,5 +1442,145 @@ mod tests {
         );
         assert_eq!(transport.calls.borrow().len(), 2);
         assert_eq!(transport.calls.borrow()[0], claim.request_id);
+    }
+
+    /// Why: a claim lease is capped at the request's own `expires_ms`, so an
+    /// attempted claim past that deadline cannot hold a grant. While the
+    /// authority is unreachable (or keeps answering Pending) it used to stay
+    /// at the head of the queue forever and hold every later request behind it.
+    /// Expected: the hub is still asked first; an indeterminate answer for an
+    /// expired claim retires it as `Expired` instead of blocking.
+    #[test]
+    fn expired_attempted_claim_is_retired_when_replay_is_indeterminate() {
+        struct Down;
+        impl ReplayTransport for Down {
+            fn replay(&self, _request: &ReplayRequest) -> Result<ReplayResponse, ReplayFailure> {
+                Err(ReplayFailure::Transport)
+            }
+        }
+        struct StuckPending;
+        impl ReplayTransport for StuckPending {
+            fn replay(&self, _request: &ReplayRequest) -> Result<ReplayResponse, ReplayFailure> {
+                Ok(ReplayResponse::Pending)
+            }
+        }
+        for (label, expired_flush) in [("transport", true), ("pending", false)] {
+            let temp = NamedTempFile::new().unwrap();
+            let mut journal = open(&temp);
+            let claim = journal
+                .enqueue(
+                    Operation::ClaimRequest,
+                    ClientSurface::Mcp,
+                    serde_json::json!({"agent":"test","resource":"owned-resource","lease_ttl_seconds":1})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    100,
+                )
+                .unwrap();
+            let later = journal
+                .enqueue(
+                    Operation::Send,
+                    ClientSurface::Mcp,
+                    send("after claim"),
+                    101,
+                )
+                .unwrap();
+            // The claim is attempted (and so durably marked) before it expires.
+            assert_eq!(journal.flush(&Down, 102, 10).unwrap().remaining, 2);
+            // Past expires_ms the authority still gives no answer.
+            let report = if expired_flush {
+                journal.flush(&Down, claim.expires_ms + 1, 10).unwrap()
+            } else {
+                journal
+                    .flush(&StuckPending, claim.expires_ms + 1, 10)
+                    .unwrap()
+            };
+            assert_eq!(report.expired, 1, "{label}: expired claim must be retired");
+            assert_eq!(
+                report.dispositions.get(&claim.request_id),
+                Some(&Disposition::Expired),
+                "{label}"
+            );
+            // The unexpired send behind it is still held in order, not dropped.
+            assert_eq!(report.remaining, 1, "{label}");
+            assert_eq!(report.blocked_request, Some(later.request_id), "{label}");
+            drop(journal);
+            // Settlement is durable: the claim does not return after a reopen.
+            let reopened = open(&temp);
+            let ids: Vec<_> = reopened.pending().map(|r| r.request_id).collect();
+            assert_eq!(ids, vec![later.request_id], "{label}");
+        }
+    }
+
+    /// Positive control for the test above: before the deadline the same
+    /// indeterminate answer must still block, in order, and retire nothing.
+    #[test]
+    fn unexpired_attempted_claim_still_blocks_when_replay_is_indeterminate() {
+        struct Down;
+        impl ReplayTransport for Down {
+            fn replay(&self, _request: &ReplayRequest) -> Result<ReplayResponse, ReplayFailure> {
+                Err(ReplayFailure::Transport)
+            }
+        }
+        let temp = NamedTempFile::new().unwrap();
+        let mut journal = open(&temp);
+        let claim = journal
+            .enqueue(
+                Operation::ClaimRequest,
+                ClientSurface::Mcp,
+                serde_json::json!({"agent":"test","resource":"owned-resource","lease_ttl_seconds":1})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                100,
+            )
+            .unwrap();
+        journal
+            .enqueue(
+                Operation::Send,
+                ClientSurface::Mcp,
+                send("after claim"),
+                101,
+            )
+            .unwrap();
+        journal.flush(&Down, 102, 10).unwrap();
+        let report = journal.flush(&Down, claim.expires_ms - 1, 10).unwrap();
+        assert_eq!(
+            (report.expired, report.remaining, report.blocked_request),
+            (0, 2, Some(claim.request_id))
+        );
+    }
+
+    /// Why: an attempted presence keeps its identity after expiry so the hub's
+    /// cached reply can repair PostgreSQL history (docs/durable-outbox.md). The
+    /// claim fix must not widen to presence.
+    #[test]
+    fn expired_attempted_presence_is_not_retired_when_replay_is_indeterminate() {
+        struct Down;
+        impl ReplayTransport for Down {
+            fn replay(&self, _request: &ReplayRequest) -> Result<ReplayResponse, ReplayFailure> {
+                Err(ReplayFailure::Transport)
+            }
+        }
+        let temp = NamedTempFile::new().unwrap();
+        let mut journal = open(&temp);
+        let presence = journal
+            .enqueue(
+                Operation::Presence,
+                ClientSurface::Mcp,
+                serde_json::json!({"agent":"test","status":"online","ttl_seconds":1})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                100,
+            )
+            .unwrap();
+        journal.flush(&Down, 101, 10).unwrap();
+        let report = journal.flush(&Down, presence.expires_ms + 1, 10).unwrap();
+        assert_eq!(
+            (report.expired, report.remaining, report.blocked_request),
+            (0, 1, Some(presence.request_id))
+        );
     }
 }
