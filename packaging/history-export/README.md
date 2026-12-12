@@ -2,14 +2,14 @@
 
 ```sh
 # install preview; deploy only after the restore qualification below
-packaging/history-export/install.sh --dry-run
+packaging/history-export/install.sh --profile work --dry-run
 # build: standard-library syntax check
 python3 -B -c 'from pathlib import Path; p=Path("packaging/history-export/agent-hub-history-export.py"); compile(p.read_bytes(), str(p), "exec")'
 # test: CI Unit Tests selectors, no live stores
 python3 -B -m unittest scripts/ci/test_history_export.py scripts/ci/test_history_prune.py -v
-# Work-authoritative host: install.sh --profile work stages without enabling (see below)
+# install.sh needs --profile work; it stages without enabling (see "Work-authoritative profile")
 # run: only after reviewed deployment and independent restore qualification
-systemctl --user start agent-hub-history-export.service
+systemctl --user start agent-hub-history-export-work.service
 ```
 
 The existing daily job exports the complete hub history to encrypted, owner-only
@@ -30,11 +30,11 @@ Parsed PostgreSQL message/presence counts must equal both the recorded manifest
 snapshot counts and `snapshot.tsv`; the snapshot time and complete field set must
 also agree. A self-consistent checksum list alone cannot hide truncated SQL output.
 
-The [existing service](systemd/agent-hub-history-export.service) uses `--drive` and
+The [service](systemd/agent-hub-history-export-work.service) uses `--drive --config` and
 keeps its flock, failure notification and daily/Persistent timer. Its `uv --offline
 --with redis` dependency must already be cached; the pilot checks that prerequisite.
-It uses the operator-qualified `/srv/vigil-migration/asuspro13/rclone.conf`, fixed
-`migration-drive:` and private folder binding. It reads the transport qualification
+It uses the operator-qualified rclone config that its config file names, the fixed
+`migration-drive:` remote and the private folder binding. It reads the transport qualification
 and public `age-recipient.txt`, checks the expected owner and public-recipient hash,
 and refuses inherited `RCLONE_*` redirects. It never copies credentials or an age
 private key. Normal rclone credential refresh uses only the dedicated config; the
@@ -59,9 +59,9 @@ policy is introduced. `verified.json` appears only after full cipher and complet
 receipt readback. Small current state is `last-drive-result.json`; per-backup cloud
 receipts also live in the existing local `receipts/` directory.
 
-Deploy only the reviewed helper and existing service after isolated tests and
-`systemd-analyze --user verify`. The installer enables the timer, so do not run its
-non-preview mode before qualification. Keep the timer disabled for the first actual
+Deploy only the reviewed helper and service after isolated tests and
+`systemd-analyze --user verify`. The installer enables the timer only with `--enable`,
+so do not pass it before qualification. Keep the timer disabled for the first actual
 read-only snapshot/encrypt/upload pilot. Independently download and decrypt that
 exact object on an authorized key-custody machine; never place the private key on
 the hub. Before extraction reject absolute/traversal/duplicate/link/device tar
@@ -83,10 +83,10 @@ in the [existing review register](../../docs/test-review-register.json).
 ## Work-authoritative profile
 
 The same helper exports the hub that was promoted on 2026-11-04 (host `dtm-work`,
-identity `dtm-work`) when started with `--config`. Without `--config` it is the
-unchanged asuspro13 deployment, and the asuspro13 unit is byte-identical. A config
-file is all-or-nothing: it names every endpoint, tool path and spool root (no
-asuspro13 path is inherited), and it must also name the hub identity, the cutover
+identity `dtm-work`) when started with `--config`. `--drive` without `--config` is refused: the
+built-in values describe the original deployment, which is retired, and its
+no-config unit is no longer shipped. A config file is all-or-nothing: it names every
+endpoint, tool path and spool root (no built-in path is inherited), and it must also name the hub identity, the cutover
 watermark and the PostgreSQL system identifier, or it is
 refused before anything runs. The destination folder, owner hash and public
 recipient hash stay the operator-qualified constants; a config may repeat them but
@@ -206,7 +206,7 @@ the systemd user unit or a live WSL session: a process started with `nohup` from
 session that has since ended inherits a dead `WSL_INTEROP` socket and cannot start
 the reader, and the run then holds with `uncached_reader_failed_*` (observed on
 dtm-work). `fadvise` and `none` modes exist for Linux disks and for the
-asuspro13 deployment.
+retired original deployment.
 
 **Platform choice.** On dtm-work the helper runs in WSL (Ubuntu-22.04, mirrored
 networking). It is a POSIX program (flock, pipe selectors, mode bits) that CI
@@ -229,9 +229,9 @@ only `daemon-reload`. The timer stays disabled until the activation gate: provis
 Drive access (below), run the service once, qualify the restore on the key-custody
 machine, then `systemctl --user enable --now agent-hub-history-export-work.timer`.
 
-**Old asuspro13 timer.** It is already disabled, with its state kept at
-`~/dev/evidence/history-export-timer-disable-20261104` on asuspro13, so no decision
-is pending there.
+**Original deployment.** Its timer was disabled on 2026-11-04 and the deployment is
+retired. `install.sh` no longer installs its no-config units and requires
+`--profile work`, and `--drive` refuses to run without `--config`.
 
 **Provision Drive access (owner action; the helper never creates or copies it).**
 How the rclone config reaches dtm-work is the owner's choice and is not assumed:
@@ -260,7 +260,7 @@ one folder, so the binding is `root_folder_id` plus the helper's checks.
   Windows browser reaches it. Sign in with the owner account only.
 
 - An approved copy of a grant made elsewhere (for example the owner's staged
-  `drive.file` grant on Carbon, or asuspro13's config). Stream it; never put it in
+  `drive.file` grant on Carbon). Stream it; never put it in
   a file in a shared location, the bus or Git. A second host then holds the same
   refresh token, and revoking it revokes both:
 
@@ -300,8 +300,8 @@ On the hub, as the bus user:
 ```bash
 # The drop key has one use and no passphrase, because a timer uses it.
 ssh-keygen -t ed25519 -N '' -C "agent-hub-drop@$(hostname)" -f ~/.ssh/agent-hub-drop_ed25519
-packaging/history-export/install.sh --dry-run   # preview
-packaging/history-export/install.sh             # install the job and enable the timer
+# install.sh now installs only the Work profile (see "Work-authoritative profile");
+# the legacy no-config job and its timer are no longer shipped.
 ```
 
 If the key is regenerated, put the new public key in the `$pub` line of the
@@ -328,9 +328,9 @@ run the real PowerShell script and skip, saying so, where no `pwsh` or
 ## Run
 
 ```bash
-systemctl --user start agent-hub-history-export.service    # one run now
-journalctl --user -u agent-hub-history-export.service -n 20 -o cat
-systemctl --user list-timers agent-hub-history-export.timer
+systemctl --user start agent-hub-history-export-work.service    # one run now
+journalctl --user -u agent-hub-history-export-work.service -n 20 -o cat
+systemctl --user list-timers agent-hub-history-export-work.timer
 ```
 
 Each run ends with one `agent-hub-history-export:` line that names the bundle,
