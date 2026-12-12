@@ -348,13 +348,62 @@ class Services:
 
     def wait_container(self, cid, command):
         deadline = time.monotonic() + 60
+        last_failure = None
         while time.monotonic() < deadline:
             try:
                 run(["docker", "exec", cid, *command], capture=True, timeout=5)
                 return
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            except (
+                subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+            ) as failure:
+                last_failure = failure
                 time.sleep(0.2)
-        raise RuntimeError("Disposable backend did not become ready within 60 seconds")
+        raise RuntimeError(self.readiness_failure(cid, last_failure))
+
+    def readiness_failure(self, cid, last_failure):
+        """Say why a disposable container never became ready.
+
+        A bare "did not become ready" cannot tell a starved runner (probes
+        timing out) from a crashed service (probes failing while the container
+        has exited), so the message carries the last probe failure, the
+        container state and the tail of its log. Every extra Docker call is
+        best effort: a failing diagnostic must never replace the original error.
+        """
+        redact = (self.password, self.token)
+        parts = ["Disposable backend did not become ready within 60 seconds"]
+        if last_failure is None:
+            parts.append("No readiness probe completed.")
+        else:
+            parts.append(
+                "Last readiness probe: " + describe_failure(last_failure, redact)
+            )
+        for label, args in (
+            ("Container state", ["inspect", "--format", "{{json .State}}"]),
+            ("Container log tail", ["logs", "--tail", str(DIAGNOSTIC_TAIL_LINES)]),
+        ):
+            parts.append(f"{label}: " + self.container_diagnostic(cid, args, redact))
+        return "\n".join(parts)
+
+    def container_diagnostic(self, cid, args, redact):
+        try:
+            result = run(["docker", *args, cid], capture=True, timeout=15)
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as failure:
+            return "unavailable (" + describe_failure(failure, redact) + ")"
+        except (OSError, RuntimeError) as failure:
+            return f"unavailable ({type(failure).__name__})"
+        # `docker logs` replays the container's stderr on stderr.
+        text = (result.stdout or "") + (result.stderr or "")
+        for secret in redact:
+            if secret:
+                text = text.replace(secret, "<redacted>")
+        tail = "\n".join(text.splitlines()[-DIAGNOSTIC_TAIL_LINES:])[
+            -DIAGNOSTIC_TAIL_CHARS:
+        ]
+        return tail or "empty"
 
     def start(self):
         prefix = "agent_bus_history_" if self.mode == "history" else "agent_bus_test_"
