@@ -10,7 +10,7 @@ export PATH="$HOME/.local/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${RUNNER_TEMP:-$PWD/.tmp}/agent-hub-target}"
 export CARGO_INCREMENTAL=0
 # New version has a separate daemon endpoint and cache; leave old serving daemons alone.
-export SCCACHE_DIR="${SCCACHE_DIR:-$HOME/.cache/sccache/agent-hub/native-0.19}"
+export SCCACHE_DIR="${SCCACHE_DIR:-$HOME/.cache/sccache/agent-hub/native-0.21}"
 export SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-4231}"
 export SCCACHE_REDIS_KEY_PREFIX="${SCCACHE_REDIS_KEY_PREFIX:-agent-hub:${RUNNER_ARCH:-unknown}:v2:}"
 export SCCACHE_REDIS_EXPIRATION="${SCCACHE_REDIS_EXPIRATION:-1209600}"
@@ -54,17 +54,17 @@ fi
 
 mkdir -p "$CARGO_TARGET_DIR" "$SCCACHE_DIR"
 
-expected_sccache_version="0.19.0"
+expected_sccache_version="0.21.0"
 install_sccache() {
   local target_triple archive_name release_url temp_dir expected actual result
   case "${RUNNER_ARCH:-}" in
     X64)
       target_triple="x86_64-unknown-linux-musl"
-      expected="aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd"
+      expected="178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80"
       ;;
     ARM64)
       target_triple="aarch64-unknown-linux-musl"
-      expected="3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d"
+      expected="3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918"
       ;;
     *)
       echo "warning: no pinned sccache artifact for RUNNER_ARCH=${RUNNER_ARCH:-unset}" >&2
