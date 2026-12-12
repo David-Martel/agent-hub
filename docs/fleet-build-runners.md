@@ -93,7 +93,7 @@ loads its protected runner-root `.env`. Check both MSVC and LLVM from the role
 after an idle restart. A successful interactive lookup does not establish the
 service environment.
 
-Provision sccache 0.19.0 for that account and put its cache and target output
+Provision sccache 0.21.0 for that account and put its cache and target output
 under a private `AGENT_HUB_CI_CACHE_ROOT`. [Native setup](../scripts/ci/setup-rust.ps1)
 requires two real compiler requests, a Rust cache hit and matching artifact
 hashes. Before admitting a LocalService worker, also run a bounded Cargo
@@ -118,7 +118,7 @@ Native Linux runs two actual compiler requests and requires a Rust cache hit,
 identical artifacts, unchanged error counters and the expected daemon version
 and cache directory. The receipt is `native-cache-proof.json` in the target
 directory. Setup never stops, resets or replaces a serving daemon. Native Linux
-uses port 4231 and a separate `native-0.19` cache, retaining the former caches.
+uses port 4231 and a separate `native-0.21` cache, retaining the former caches.
 The same bootstrap adds `$HOME/.local/bin` and `$HOME/.cargo/bin` to `PATH` and
 bootstraps rustup without a default toolchain when a runner cache volume contains
 no usable Cargo shim. It then installs the compiler pinned by
@@ -131,13 +131,13 @@ compiler.
 The GNU cross lane uses `scripts/ci/setup-windows-cross.ps1` instead of the
 permissive native Linux bootstrap. It requires the qualified immutable runner
 image, its source revision and Dockerfile digest to match the running container.
-It uses the pinned upstream Linux sccache 0.19.0 archive, the dedicated port 4228,
+It uses the pinned upstream Linux sccache 0.21.0 archive, the dedicated port 4228,
 and `windows-cache-policy.json`. Two real explicit GNU-target compiler requests
 must produce a Rust cache hit, identical artifact hashes and no new error
 counters. A missing or unhealthy cache fails the job; setup never stops, resets
 or replaces a serving daemon and never falls back to an uncached cross build.
 Each immutable image has its own persistent child under the private
-`~/.cache/agent-hub/windows-gnu0.19` directory. Image upgrades preserve older
+`~/.cache/agent-hub/windows-gnu0.21` directory. Image upgrades preserve older
 children; an existing daemon serving another child causes setup to fail.
 The source/image, compiler, linker and cache receipt is embedded in release
 provenance, together with the actual PE DLL import lists. Native Windows DLL
@@ -155,7 +155,7 @@ fixture network identity. A tag name or the presence of Wine alone does not
 qualify an image. Do not add the label before the receipt is accepted.
 
 The safe L0 is a persistent, runner-local cache at
-`~/.cache/sccache/agent-hub/native-0.19`. Spark jobs add the private-QSFP Redis endpoint at
+`~/.cache/sccache/agent-hub/native-0.21`. Spark jobs add the private-QSFP Redis endpoint at
 `10.55.152.2:6381` as L1 through `SCCACHE_MULTILEVEL_CHAIN=disk,redis`. The
 setup script probes the endpoint and falls back to disk-only caching if it is
 unreachable. Do **not** share `CARGO_TARGET_DIR` between
