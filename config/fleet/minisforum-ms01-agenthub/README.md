@@ -20,6 +20,14 @@ isolated design (relayed on agent-bus `machine-hygiene`). The placement table in
   it with the other `scripts/ci` tests. `qualify.sh <full-sha>` is the host qualification.
 - **Run:** run `qualify.sh` first, then `register.sh`, then
   `systemctl --user -M ci-agenthub@ enable --now ci-agenthub-runner@agenthub-docker-1.service`.
+- **Self-healing:** the unit has no start limit (`StartLimitIntervalSec=0`, `Restart=always`,
+  `RestartSec=30`) and its pre-start `podman rm -f --depend` removes containers still joined to the
+  runner's network namespace. On 2026-12-11 the runner was killed (exit 137) while job service
+  containers (postgres, redis) were attached; Podman refused to remove or recreate it, the unit used up
+  its five starts and stayed `failed` for 57 hours. `--depend` is supported by Podman 5.7.0 here. After
+  changing the unit, copy it to `~ci-agenthub/.config/systemd/user/` and run `daemon-reload` as that
+  user. The change applies at the next start, so do not restart the unit while the runner is busy
+  (`gh api repos/David-Martel/agent-hub/actions/runners/<id> --jq .busy`).
 
 ## Image provenance
 
