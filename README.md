@@ -318,7 +318,7 @@ agent-bus serve --transport mcp-http --port 8765
 - `pwsh -NoLogo -NoProfile -File scripts\test-agent-bus-functional.ps1` runs both smoke layers and forces a degraded PostgreSQL mode to verify Redis-only fallback behavior.
 - `pwsh -NoLogo -NoProfile -File scripts\sync-agent-bus-client-auth.ps1` copies the installed `AgentHub` service bearer token into `~\.config\agent-bus\config.json` without printing it, so same-machine CLI server-mode can authenticate.
 - `pwsh -NoLogo -NoProfile -File scripts\validate-agent-client-configs.ps1` verifies installed binaries, MCP client configs, same-machine auth-token alignment, IPv4 loopback URLs, and repo MCP examples.
-- `pwsh -NoLogo -NoProfile -File scripts\cross-machine-health.ps1 -Strict -CheckAuth` validates remote exposure when `AgentHub` is intentionally bound off-loopback.
+- `pwsh -NoLogo -NoProfile -File scripts\cross-machine-health.ps1 -Hosts <hub-host> -Strict -CheckAuth` validates remote exposure when `AgentHub` is intentionally bound off-loopback.
 - `pwsh -NoLogo -NoProfile -File scripts\test-agent-bus-remote-smoke.ps1 -BaseUrl http://localhost:8400` validates HTTP health plus CLI health, presence, read, and send for local or tailnet/headscale URLs.
 - `pwsh -NoLogo -NoProfile -File scripts\build-deploy.ps1 -TargetDir T:\RustCache\cargo-target\codex-http-deploy` rebuilds from an isolated release target dir, refreshes `%USERPROFILE%\bin\agent-bus.exe`, `%USERPROFILE%\bin\agent-bus-http.exe`, and `%USERPROFILE%\bin\agent-bus-mcp.exe`, then restarts the long-running HTTP service.
 - `pwsh -NoLogo -NoProfile -File scripts\build-deploy.ps1` rebuilds the release binaries, refreshes the installed binary paths, restarts the service, prints a health summary, and runs the SSE smoke test.
