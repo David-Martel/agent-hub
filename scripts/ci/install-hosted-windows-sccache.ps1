@@ -16,10 +16,10 @@ foreach ($compilerOverride in @('RUSTC', 'RUSTC_WORKSPACE_WRAPPER')) {
     }
 }
 
-$version = '0.19.0'
+$version = '0.21.0'
 $archiveName = "sccache-v$version-x86_64-pc-windows-msvc"
 $archiveUrl = "https://github.com/mozilla/sccache/releases/download/v$version/$archiveName.zip"
-$archiveSha256 = '28be8c61f6b2c89b9eb2869f6af7f78e6f992e78a8abae0ce855fcc129cbeac1'
+$archiveSha256 = '1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34'
 $policy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-cache-policy.json') -Raw | ConvertFrom-Json
 if ($policy.version -cne $version) { throw 'Pinned hosted sccache release differs from Windows cache policy' }
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
