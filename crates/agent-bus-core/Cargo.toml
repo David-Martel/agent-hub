@@ -32,7 +32,7 @@ rmp-serde = "1"
 regex-lite = "0.1"
 sha2 = "0.11"
 url = "2"
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

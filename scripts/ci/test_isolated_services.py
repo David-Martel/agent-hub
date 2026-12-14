@@ -640,6 +640,128 @@ class DockerPrerequisiteTests(unittest.TestCase):
                 owned.wait_container("c" * 64, ["pg_isready"])
             self.assertEqual(probe.call_count, 3)
 
+    def wait_until_timeout(self, owned, docker):
+        """Run wait_container with a clock that expires after one probe."""
+        clock = iter([0.0, 1.0, 61.0])
+        with (
+            patch.object(services, "run", side_effect=docker),
+            patch.object(services.time, "sleep"),
+            patch.object(services.time, "monotonic", side_effect=lambda: next(clock)),
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                owned.wait_container("c" * 64, ["pg_isready"])
+        return str(raised.exception)
+
+    def test_a_readiness_timeout_names_the_probe_state_and_log(self):
+        """Protects: a red smoke run says why the backend never became ready.
+
+        Detects: the bare "did not become ready within 60 seconds" message of
+        agent-hub #262 run 48839592365, which could not tell a starved runner
+        (probes timing out) from a crashed service (probes failing, container
+        exited), and a leaked disposable password in the log tail.
+        Needs: no Docker; run() and the clock are faked.
+        Breadcrumb: scripts/ci/isolated-services.py Services.readiness_failure.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            owned = services.Services(directory, "smoke")
+            cid = "c" * 64
+            calls = []
+
+            def docker(args, *, capture, timeout):
+                calls.append(args)
+                if args[1] == "exec":
+                    raise subprocess.CalledProcessError(
+                        1, args, output="", stderr="pg_isready: no response"
+                    )
+                if args[1] == "inspect":
+                    return subprocess.CompletedProcess(
+                        args, 0, '{"Status":"exited","OOMKilled":true}\n', ""
+                    )
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    "",
+                    f"FATAL: out of memory\npassword {owned.password}\n",
+                )
+
+            message = self.wait_until_timeout(owned, docker)
+            self.assertTrue(
+                message.startswith(
+                    "Disposable backend did not become ready within 60 seconds"
+                )
+            )
+            self.assertIn(
+                "Last readiness probe: Child command failed: docker exec", message
+            )
+            self.assertIn("(exit 1)", message)
+            self.assertIn("pg_isready: no response", message)
+            self.assertIn('"OOMKilled":true', message)
+            self.assertIn("FATAL: out of memory", message)
+            self.assertNotIn(owned.password, message)
+            self.assertNotIn(owned.token, message)
+            self.assertIn(["docker", "logs", "--tail", "20", cid], calls)
+            self.assertIn(
+                ["docker", "inspect", "--format", "{{json .State}}", cid], calls
+            )
+
+    def test_a_probe_that_timed_out_is_reported_as_a_timeout(self):
+        """Protects: starvation is distinguishable from a failing service.
+
+        Detects: a TimeoutExpired probe being reported as an exit status.
+        Needs: no Docker; run() and the clock are faked.
+        Breadcrumb: scripts/ci/isolated-services.py Services.readiness_failure.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            owned = services.Services(directory, "smoke")
+
+            def docker(args, *, capture, timeout):
+                if args[1] == "exec":
+                    raise subprocess.TimeoutExpired(args, 5)
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            message = self.wait_until_timeout(owned, docker)
+            self.assertIn("docker exec (timed out after 5s)", message)
+            self.assertIn("Container log tail: empty", message)
+
+    def test_failing_diagnostics_never_replace_the_readiness_error(self):
+        """Protects: the original failure survives a dead Docker daemon.
+
+        Detects: a diagnostic call raising out of wait_container and hiding the
+        readiness timeout, and a missing "no probe completed" note.
+        Needs: no Docker; run() and the clock are faked.
+        Breadcrumb: scripts/ci/isolated-services.py Services.container_diagnostic.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            owned = services.Services(directory, "smoke")
+
+            def docker(args, *, capture, timeout):
+                if args[1] == "exec":
+                    raise subprocess.CalledProcessError(1, args)
+                if args[1] == "inspect":
+                    raise OSError("daemon gone")
+                raise subprocess.TimeoutExpired(args, 15)
+
+            message = self.wait_until_timeout(owned, docker)
+            self.assertTrue(
+                message.startswith(
+                    "Disposable backend did not become ready within 60 seconds"
+                )
+            )
+            self.assertIn("Container state: unavailable (OSError)", message)
+            self.assertIn(
+                "Container log tail: unavailable (Child command failed", message
+            )
+            clock = iter([0.0, 61.0])
+            with (
+                patch.object(services, "run", side_effect=OSError("daemon gone")),
+                patch.object(
+                    services.time, "monotonic", side_effect=lambda: next(clock)
+                ),
+            ):
+                with self.assertRaises(RuntimeError) as raised:
+                    owned.wait_container("c" * 64, ["pg_isready"])
+            self.assertIn("No readiness probe completed.", str(raised.exception))
+
     def test_failed_fixture_docker_command_is_named_in_the_failure(self):
         """Protects: a red smoke run names its cause (agent-hub main, 2026-10-29).
 
