@@ -10,8 +10,12 @@ that do not overlap the vigil-spark runner's 8-11, and the same bound must cover
 sibling containers jobs start.
 
 What it detects: a drifted label set, a socket path from another account, a lost keep-id
-mapping, a priority or core change in one file but not the others, and a registration
-guard that accepts other labels.
+mapping, a priority or core change in one file but not the others, a registration
+guard that accepts other labels, and a lost self-healing setting. On 2026-12-11 the
+runner was killed while job service containers were joined to its network namespace.
+Podman refused to remove or recreate it, the unit exhausted its start limit and stayed
+failed for 57 hours. The unit must therefore remove dependent containers before each
+start and never stop retrying.
 
 What it needs: only the files under config/fleet/minisforum-ms01-agenthub/; no host,
 network or Podman.
@@ -85,6 +89,26 @@ def violations(env_text, unit_text, setup_text, register_text):
     for setting in ("Nice=19", "CPUSchedulingPolicy=idle", "IOSchedulingClass=idle"):
         if not re.search(rf"^{re.escape(setting)}$", unit_text, re.MULTILINE):
             found.append(f"unit lacks {setting}")
+    pre_remove = [
+        line
+        for line in unit_directives.splitlines()
+        if line.startswith("ExecStartPre=") and "/usr/bin/podman rm" in line
+    ]
+    if not pre_remove or not all(
+        re.search(r"\s--depend(\s|$)", line) for line in pre_remove
+    ):
+        found.append(
+            "unit does not remove dependent containers (--depend) before each start"
+        )
+    if not re.search(r"^StartLimitIntervalSec=0$", unit_text, re.MULTILINE):
+        found.append(
+            "unit can exhaust its start limit and stay failed (StartLimitIntervalSec)"
+        )
+    if not re.search(r"^Restart=always$", unit_text, re.MULTILINE):
+        found.append("unit does not restart always")
+    restart_sec = re.search(r"^RestartSec=(\d+)$", unit_text, re.MULTILINE)
+    if not restart_sec or not 5 <= int(restart_sec.group(1)) <= 300:
+        found.append("unit RestartSec is missing or outside 5-300 s (crash brake)")
     unit_cores = re.search(r"^Environment=CORES=(\S+)$", unit_text, re.MULTILINE)
     if not unit_cores or cores(unit_cores.group(1)) != instance_cores:
         found.append("unit default CORES differs from the instance")
@@ -154,6 +178,30 @@ class Ms01AgentHubRunnerTests(unittest.TestCase):
                 register,
             ),
             "Nice=19": (env, unit.replace("Nice=19", "Nice=0"), setup, register),
+            "dependent containers": (
+                env,
+                unit.replace("podman rm -f --depend", "podman rm -f"),
+                setup,
+                register,
+            ),
+            "StartLimitIntervalSec": (
+                env,
+                unit.replace("StartLimitIntervalSec=0", "StartLimitIntervalSec=600"),
+                setup,
+                register,
+            ),
+            "restart always": (
+                env,
+                unit.replace("Restart=always", "Restart=on-failure"),
+                setup,
+                register,
+            ),
+            "RestartSec": (
+                env,
+                unit.replace("RestartSec=30", "RestartSec=0"),
+                setup,
+                register,
+            ),
             "ci-agenthub account": (
                 env,
                 unit,
