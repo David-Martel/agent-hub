@@ -956,6 +956,9 @@ class DriveConnectTests(TempDirCase):
             self.connect(self.V6 + self.V4[:2], live=None)
         self.assertEqual(len(FakeSocket.attempts), 10)
 
+    @unittest.skipUnless(
+        hasattr(os, "getuid"), "the exporter checks POSIX file ownership"
+    )
     def test_the_drive_api_call_connects_through_the_family_fallback(self):
         """Protects: the wiring from DriveStore.api to connect_any_family.
         Detects: api going back to plain urlopen, which the tests above cannot see.
