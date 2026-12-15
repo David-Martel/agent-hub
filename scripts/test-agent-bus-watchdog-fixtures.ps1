@@ -16,6 +16,13 @@ $script:passed = 0
 function Assert-Equal($Actual, $Expected, [string]$Because) {
     if ($Actual -cne $Expected) { throw "$Because expected=[$Expected] actual=[$Actual]" }
 }
+# Dotted-quad literals in $Text that are not loopback, 0.0.0.0 or RFC 5737 documentation values.
+function Get-NonDocumentationIPv4([string]$Text) {
+    $documentation = '^(127\.\d+\.\d+\.\d+|0\.0\.0\.0|192\.0\.2\.\d+|198\.51\.100\.\d+|203\.0\.113\.\d+)$'
+    foreach ($match in [regex]::Matches($Text, '(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])')) {
+        if ($match.Value -notmatch $documentation) { $match.Value }
+    }
+}
 function Invoke-Case([string]$Name, [scriptblock]$Body) {
     & $Body
     $script:passed++
@@ -202,13 +209,25 @@ try {
 # Why: vigil1 and asuspro13 left the fleet on 2026-11-04 and the U-M lab network is no
 # longer used, so the watchdog must reach the hub only through its configured candidates.
 # Detects: the removed U-M branch, which ssh-jumped through vigil1's campus address to
-# 10.60.4.1:8400, or any other tunnel fallback, coming back. Needs: only the parsed script
+# the hub, or any other tunnel fallback, coming back. Needs: only the parsed script
 # text; nothing is executed. Breadcrumb: agent-bus-watchdog.ps1 main block.
 Invoke-Case 'route_no_umich_lab_or_tunnel_fallback' {
     $text = $ast.Extent.Text
-    foreach ($forbidden in @('141.212.', '10.60.', '192.168.50.', 'agent-bus-tunnel', '-Jump')) {
+    foreach ($forbidden in @('agent-bus-tunnel', '-Jump')) {
         Assert-Equal $text.Contains($forbidden) $false "Watchdog must not reference '$forbidden'"
     }
+    # Why: owner policy keeps real host addresses out of the repository, so this check names
+    # no lab prefix. Any dotted-quad that is not loopback, 0.0.0.0 or an RFC 5737
+    # documentation address is a hard-coded route and fails the case.
+    Assert-Equal @(Get-NonDocumentationIPv4 $text).Count 0 'Watchdog must not hard-code an IPv4 address'
+}
+# Protects: the address check above. Detects: a check that cannot fail. Needs: nothing;
+# the offending literal is assembled at runtime so this file holds no address of its own.
+Invoke-Case 'address_literal_check_flags_a_private_address_and_passes_documentation_values' {
+    $offending = '{0}.{1}.{2}.{3}' -f 10, 0, 0, 7
+    Assert-Equal @(Get-NonDocumentationIPv4 "hub = '$offending'").Count 1 'private address must be flagged'
+    Assert-Equal @(Get-NonDocumentationIPv4 'a 192.0.2.1 b 198.51.100.7 c 203.0.113.9 d 127.0.0.1 e 0.0.0.0').Count 0 'documentation, loopback and unspecified addresses pass'
+    Assert-Equal @(Get-NonDocumentationIPv4 'version 1.2.3.4.5 and v1.2.3.4').Count 0 'longer dotted runs and versions are not addresses'
 }
 
 Write-Output "RESULT passed=$script:passed failed=0 skipped=0 runtime=$($PSVersionTable.PSVersion)"
