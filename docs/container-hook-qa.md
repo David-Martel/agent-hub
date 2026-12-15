@@ -72,8 +72,11 @@ Source remains read-only, and compilation caches never gain network access.
 
 ## Provisioning on Linux (asuspro13 verified 2026-10-19, minisforum-ms01 verified 2026-11-05)
 
-All paths below live under `~/.local/state/agent-bus-hook-qa` (`$Q`), four distinct
-directories (`cargo_home`, `target`, `tools`, `evidence`) plus `config.json`. The Docker
+Each lane lives in its own directory named for the toolchain channel in `rust-toolchain.toml`,
+`~/.local/state/agent-bus-hook-qa-<channel>` (`$Q`): four distinct directories (`cargo_home`,
+`target`, `tools`, `evidence`) plus `config.json`. The config names `$Q` itself, never the
+pointer of step 5: re-pointing would otherwise swap the tools under a config whose
+`tool_files_sha256` describes the old lane. The Docker
 engine is the rootful local daemon at `unix:///var/run/docker.sock`.
 
 1. Image. Build `FROM rust:<channel>-bookworm` with the channel from `rust-toolchain.toml`,
@@ -91,14 +94,23 @@ engine is the rootful local daemon at `unix:///var/run/docker.sock`.
 4. Config. Compute `tool_files_sha256` with `inventory()` from `scripts/ci/run-hook-qa.py`
    (relative path to SHA-256 for every file under `tools`), write the JSON and run
    `validate_config()` on it before the first commit.
-5. Environment. Export `AGENT_BUS_HOOK_QA_CONFIG` where every shell, including non-interactive
-   ones, sees it: on both hosts that is `~/.config/bash/env.bash`, guarded by a file-exists test.
+5. Activate. Point the stable path at the lane with a relative link:
+   `ln -sfn agent-bus-hook-qa-<channel> ~/.local/state/agent-bus-hook-qa` (`-n` replaces the
+   link instead of descending into it). `AGENT_BUS_HOOK_QA_CONFIG` is then
+   `~/.local/state/agent-bus-hook-qa/config.json` on every host and never names a version.
+   Every shell must see it, non-interactive ones included. On fleet hosts, sentinel-spark's
+   `ops/fleet/roles/user_tools/files/env.bash` exports it through `playbooks/shell-env.yml`.
+   That env.bash uses a lone versioned lane when the pointer is missing, and exports nothing
+   when there are two. An account outside that playbook exports the same path from its own
+   login environment.
 
-After any `rust-toolchain.toml` change, repeat steps 1 to 4 before committing: the
-image is offline and immutable, so the hook refuses a commit whose index pins a
-compiler the image does not contain. A parallel lane in its own directories,
-selected with `AGENT_BUS_HOOK_QA_CONFIG` for that one commit and push, avoids
-breaking other branches on the host that still pin the previous compiler.
+After any `rust-toolchain.toml` change, repeat steps 1 to 4 in a new
+`agent-bus-hook-qa-<channel>` before committing: the image is offline and immutable,
+so the hook refuses a commit whose index pins a compiler the image does not contain.
+Until the change merges, select the new lane with `AGENT_BUS_HOOK_QA_CONFIG` for each
+commit and push on that branch, so other branches on the host keep the previous
+compiler. Once it merges, re-point the link (step 5). To roll back, point it at the old
+lane again. Remove an old lane only when no branch on the host still pins its compiler.
 
 A passing pre-commit gate takes about one minute and writes `evidence/hook-qa-*/receipt.json`
 with `"state": "PASS"`; the pre-push gate (tests plus audit) adds a similar time.
@@ -110,8 +122,8 @@ hosts and the laptops have none, and Rust must not be compiled on a laptop.
 
 | Host | Config | Notes |
 | --- | --- | --- |
-| minisforum-ms01 | `~/.local/state/agent-bus-hook-qa-1.99.1/config.json` | Provisioned 2026-11-05 with the steps above. The image was built locally from `FROM rust:1.99.1-bookworm`, so its ID differs from asuspro13's. `tools/` was copied from asuspro13 and its `tool_files_sha256` inventory is identical. |
-| dtm-super-nuc (WSL `ci-linux`) | `/home/hookqa/.local/state/agent-bus-hook-qa-1.99.1/config.json` | Provisioned 2026-11-12 with the steps above, as the non-root user `hookqa` in the `docker` group, because the gate refuses a root actor and the distro's default user is root. The image was built locally from `FROM rust:1.99.1-bookworm`. `tools/` was copied from minisforum-ms01 and its `tool_files_sha256` inventory is identical. Pushes go over the Windows host's Git `ssh.exe` through WSL interop (`core.sshCommand`), so the GitHub key stays on Windows. |
+| minisforum-ms01 | `~/.local/state/agent-bus-hook-qa-1.99.1/config.json`, active through the `agent-bus-hook-qa` link | Provisioned 2026-11-05 with the steps above; link added 2026-12-15. The image was built locally from `FROM rust:1.99.1-bookworm`, so its ID differs from asuspro13's. `tools/` was copied from asuspro13 and its `tool_files_sha256` inventory is identical. |
+| dtm-super-nuc (WSL `ci-linux`) | `/home/hookqa/.local/state/agent-bus-hook-qa-1.99.1/config.json` | Provisioned 2026-11-12 with the steps above, as the non-root user `hookqa` in the `docker` group, because the gate refuses a root actor and the distro's default user is root. The image was built locally from `FROM rust:1.99.1-bookworm`. `tools/` was copied from minisforum-ms01 and its `tool_files_sha256` inventory is identical. Pushes go over the Windows host's Git `ssh.exe` through WSL interop (`core.sshCommand`), so the GitHub key stays on Windows. Checked 2026-12-15: no link and no env.bash for `hookqa`, so `AGENT_BUS_HOOK_QA_CONFIG` must be set for each commit until step 5 is applied there. |
 | asuspro13 | (none) | The first lane. The host left the fleet on 2026-11-04, so the lane is gone. |
 
 Keep the lanes in step: when `rust-toolchain.toml` moves, repeat steps 1 to 4 on every
