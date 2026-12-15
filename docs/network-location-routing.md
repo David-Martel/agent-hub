@@ -92,7 +92,7 @@ They belong in each machine's `~/.config/agent-bus/config.json`.
 ```json
 {
   "network_locations": [
-    {"name": "lab-fabric", "cidrs": ["10.0.0.0/16"]},
+    {"name": "lab-fabric", "cidrs": ["198.51.100.0/24"]},
     {"name": "campus", "dns_suffixes": ["campus.example.edu"]},
     {"name": "home", "dns_suffixes": ["home.example.com"]}
   ],
@@ -239,3 +239,23 @@ Run the cloud tier separately: `/health` must answer, and authenticated
 calls need a cloud-tier token. Cloud tokens are a separate credential space
 (see `cloud/agentbus/README.md`). Until hub-to-cloud sync runs, the cloud
 tier is its own store, not a view of the on-site hub.
+
+## Keeping real addresses out of the source
+
+Hub candidates, site rules and starter values come only from `config.json` and
+the environment. An unconfigured build has no candidates and no site rules, and
+it reports local mode instead of reaching for a built-in hub (pinned by
+`unconfigured_build_has_no_hub_candidates_sites_or_real_addresses` in
+`crates/agent-bus-core/src/settings.rs`).
+
+Fixtures and examples use documentation values: RFC 5737 addresses
+(`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), RFC 3849 IPv6
+(`2001:db8::/32`), RFC 7042 MACs (`00:00:5E:00:53:xx`), and `.example` or
+`.invalid` names.
+`crates/agent-bus-core/tests/no_real_addresses.rs` fails on any other IPv4 or
+MAC literal in a source file under that crate, and prints `path:line` only so a
+failing log never copies a real value. Tests of the private-versus-public host
+classifier need RFC 1918, RFC 3927 and RFC 6598 range-boundary values, which
+documentation addresses cannot stand in for; each is listed with a reason in
+`crates/agent-bus-core/tests/support/ipv4_allowlist.txt`, and an entry that
+matches nothing fails the guard.
