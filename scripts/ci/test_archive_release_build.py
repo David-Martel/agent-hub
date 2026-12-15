@@ -329,7 +329,11 @@ class WorkflowContractTests(unittest.TestCase):
             "    if: github.event_name != 'pull_request' || "
             "github.event.pull_request.head.repo.full_name == github.repository\n"
         )
-        checkout = "      - uses: actions/checkout@v7\n        with:\n          persist-credentials: false\n"
+        checkout = (
+            "      - uses: actions/checkout@v7\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+        )
         permissions = "    permissions:\n      contents: read\n"
         setup = "        run: ./scripts/ci/setup-rust.ps1\n"
 
@@ -433,6 +437,52 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertRegex(job, rf"(?m)^    if: \$\{{\{{ {re.escape(skip)} && ")
         ungated = job.replace(f"{skip} && ", "")
         self.assertNotRegex(ungated, rf"(?m)^    if: \$\{{\{{ {re.escape(skip)} && ")
+
+    def test_windows_native_manual_job_uses_active_windows_build_role(self) -> None:
+        """Protects: manual workflow_dispatch Windows native validation routes to a live
+        fleet runner role instead of the retired local-build label.
+
+        Detects: a workflow_dispatch run stalling in queued state because no
+        registered runner carries local-build (2026-12-15 run 49507863674), or retired
+        local-build reappearing in ci.yml or .github/actionlint.yaml. Positive controls:
+        mutating runs-on back to local-build or re-adding local-build fails the check.
+        Needs: .github/workflows/ci.yml and .github/actionlint.yaml (no runner).
+        Breadcrumb: .github/workflows/ci.yml windows-native and .github/actionlint.yaml.
+        """
+        route = "    runs-on: [self-hosted, Windows, X64, agent-hub-windows-build]\n"
+        trigger = "    if: github.event_name == 'workflow_dispatch'\n"
+        actionlint = (REPO_ROOT / ".github" / "actionlint.yaml").read_text(
+            encoding="utf-8"
+        )
+
+        def valid(job: str, ci_text: str, lint_text: str) -> bool:
+            return (
+                "    name: Windows Native Validation (manual)\n" in job
+                and job.count("\n    runs-on:") == 1
+                and route in job
+                and trigger in job
+                and "local-build" not in ci_text
+                and "local-build" not in lint_text
+            )
+
+        job = job_block(self.ci, "windows-native")
+        self.assertTrue(
+            valid(job, self.ci, actionlint),
+            "windows-native must use agent-hub-windows-build, not local-build",
+        )
+        self.assertFalse(
+            valid(
+                job.replace(
+                    route,
+                    "    runs-on: [self-hosted, Windows, X64, local-build]\n",
+                    1,
+                ),
+                self.ci,
+                actionlint,
+            )
+        )
+        self.assertFalse(valid(job, self.ci + "\n# local-build\n", actionlint))
+        self.assertFalse(valid(job, self.ci, actionlint + "    - local-build\n"))
 
 
 if __name__ == "__main__":

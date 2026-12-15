@@ -3,7 +3,6 @@ self-hosted-runner:
     - fleet-build
     - qsfp
     - docker
-    - local-build
     - docker-x64
     - windows-cross
     - vigil1
