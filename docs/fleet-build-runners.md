@@ -61,7 +61,7 @@ artifacts against owned Linux-container fixtures.
 | Linux ARM64 | `self-hosted`, `Linux`, `ARM64`, `fleet-build` | none since 2026-11-04 (the Sparks left the fleet); legs opt-in on `AGENT_HUB_ARM64_CAPACITY` | native and Docker builds |
 | Windows x86-64 CI build | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker | Native MSVC build, strict Clippy, ACL and unit tests, and exactly one reusable Windows artifact per run |
 | Windows x86-64 functional smoke | `self-hosted`, `Windows`, `X64`, `agent-hub-native-smoke` | the dedicated native smoke worker | CLI and HTTP tests with same-run binaries and disposable fixtures |
-| Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `local-build` | dtm-p1gen7 | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
+| Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker (`dtm-p1gen7`) | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
 
 The tagged [release publisher](../.github/workflows/release.yml) uses a standard
 GitHub-hosted Ubuntu 24.04 VM for its job-scoped `contents: write` token. The job
