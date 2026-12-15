@@ -9,10 +9,12 @@ fixed destination, isolated tests and the reviewed activation gate.
 
 Run the reviewed helper through the existing flock with:
   uv run --offline --no-project --with redis python -B \
-      agent-hub-history-export.py --drive [--config CONFIG.json]
+      agent-hub-history-export.py --drive --config CONFIG.json
 
-Without --config the built-in values are the original asuspro13 deployment. A
-config file (README.md, "Work-authoritative profile") rebinds every endpoint,
+--drive requires --config. The module's built-in values describe the original
+deployment, which is retired; they are only the starting point configure()
+replaces, and --drive without --config is refused. The config file
+(README.md, "Work-authoritative profile") rebinds every endpoint,
 tool path and spool root. It must then also name the promoted hub identity, the
 cutover watermark and the PostgreSQL system identifier: a config that omits
 any of them is refused, and a source that does not match them is held.
@@ -1970,7 +1972,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--config",
         type=Path,
-        help="Work-authoritative profile (--drive only); omitted means asuspro13",
+        help="Work-authoritative profile; required with --drive",
     )
     args = ap.parse_args(argv)
     if args.config is not None and not args.drive:
@@ -1978,15 +1980,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.drive:
         if args.mirror:
             ap.error("--drive cannot use SFTP mirrors")
-        if args.config is not None:
-            try:
-                configure(args.config)
-            except ConfigError as error:
-                print(
-                    f"agent-hub-history-export: config refused: {error}",
-                    file=sys.stderr,
-                )
-                return 2
+        # Why: without a config the built-in values name the original deployment's
+        # stores, which are retired. Refuse instead of exporting against them.
+        if args.config is None:
+            print(
+                "agent-hub-history-export: --drive needs --config; the built-in "
+                "deployment is retired (README.md, Work-authoritative profile)",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            configure(args.config)
+        except ConfigError as error:
+            print(
+                f"agent-hub-history-export: config refused: {error}",
+                file=sys.stderr,
+            )
+            return 2
         return drive_backup(args.no_bus)
     import redis  # deferred so the pure helpers import without redis-py (tests, --help)
 
