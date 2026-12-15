@@ -367,7 +367,12 @@ pub fn accept(
         }
         let mut arguments = args.clone();
         arguments.insert("lease_ttl_seconds".to_owned(), json!(remaining));
-        let Ok(result) = McpToolDispatch::new(settings).dispatch_tool("claim_resource", &arguments)
+        // The absolute deadline goes to the lease write itself: this handler can
+        // stall after the TIME read above, and the write then refuses (no lease)
+        // or caps the lease at `expires_ms`. A refusal stays PENDING here; the
+        // next replay is answered `superseded` in Redis time.
+        let Ok(result) = McpToolDispatch::new(settings)
+            .claim_resource_before_deadline(&arguments, request.expires_ms)
         else {
             return Ok(ReplayResponse::Pending);
         };
@@ -1275,6 +1280,227 @@ mod backend_tests {
         assert_eq!(
             row.get::<_, chrono::DateTime<Utc>>(1).timestamp_millis(),
             i64::try_from(old.created_ms).unwrap()
+        );
+    }
+
+    // --- Claim replay deadline at the lease mutation (agent-bus finding 01a27b22-87e9) ---
+    //
+    // A replayed claim carries an absolute deadline (`expires_ms`, Redis time).
+    // Replay admission reads Redis TIME and then calls the ordinary claim
+    // authority, which writes the lease later; a handler that stalls in between
+    // used to store a lease past that deadline even though replay already
+    // answers `superseded` for the request. These tests call the replay entry
+    // point the hub uses as a handler that resumes at a chosen Redis instant.
+
+    /// Disposable Redis only; the claim authority never touches PostgreSQL.
+    fn redis_only() -> (Settings, redis::Connection) {
+        let mut settings = Settings::for_test();
+        settings.redis_url = crate::test_support::backend_url(crate::test_support::REDIS_URL_VAR);
+        let conn = redis::Client::open(settings.redis_url.as_str())
+            .unwrap()
+            .get_connection()
+            .unwrap();
+        conn.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        conn.set_write_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        (settings, conn)
+    }
+    fn stored_claim(conn: &mut redis::Connection, resource: &str, agent: &str) -> Option<Value> {
+        let raw: Option<String> = redis::cmd("HGET")
+            .arg(crate::channels::claims_key(resource))
+            .arg(agent)
+            .query(conn)
+            .unwrap();
+        raw.map(|raw| serde_json::from_str(&raw).unwrap())
+    }
+    fn millis(value: &Value) -> u64 {
+        let text = value.as_str().expect("RFC 3339 timestamp");
+        u64::try_from(
+            chrono::DateTime::parse_from_rfc3339(text)
+                .unwrap()
+                .timestamp_millis(),
+        )
+        .unwrap()
+    }
+    fn claim_args(agent: &str, resource: &str, reason: &str) -> serde_json::Map<String, Value> {
+        json!({"agent":agent,"resource":resource,"reason":reason,"lease_ttl_seconds":60})
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    /// Why: the stalled-handler case itself. A replay handler that reaches the
+    /// lease write after the request's deadline must write nothing, so no lease
+    /// outlives a request the client was already told was superseded.
+    #[test]
+    #[ignore = "requires disposable Redis"]
+    fn replay_claim_resuming_after_its_deadline_writes_no_lease() {
+        let (settings, mut conn) = redis_only();
+        let resource = format!("deadline-fixture-{}", Uuid::new_v4());
+        let deadline = redis_now_ms(&mut conn) - 1;
+        let result = McpToolDispatch::new(&settings).claim_resource_before_deadline(
+            &claim_args("fixture", &resource, "stalled replay"),
+            deadline,
+        );
+        assert!(
+            result.is_err(),
+            "a claim past its deadline must fail: {result:?}"
+        );
+        assert_eq!(stored_claim(&mut conn, &resource, "fixture"), None);
+    }
+
+    /// Why: what the stalled write would have damaged. Resuming after its
+    /// deadline, the replay must neither replace the same agent's newer claim
+    /// nor contest another agent's live claim.
+    #[test]
+    #[ignore = "requires disposable Redis"]
+    fn late_replay_claim_neither_replaces_a_newer_claim_nor_contests_another() {
+        let (settings, mut conn) = redis_only();
+        let dispatch = McpToolDispatch::new(&settings);
+        let own = format!("deadline-own-{}", Uuid::new_v4());
+        dispatch
+            .dispatch_tool(
+                "claim_resource",
+                &claim_args("fixture", &own, "newer claim"),
+            )
+            .unwrap();
+        let newer = stored_claim(&mut conn, &own, "fixture").expect("positive control");
+        let other = format!("deadline-other-{}", Uuid::new_v4());
+        dispatch
+            .dispatch_tool("claim_resource", &claim_args("holder", &other, "holder"))
+            .unwrap();
+        let held = stored_claim(&mut conn, &other, "holder").expect("positive control");
+
+        let deadline = redis_now_ms(&mut conn) - 1;
+        for resource in [&own, &other] {
+            assert!(
+                dispatch
+                    .claim_resource_before_deadline(
+                        &claim_args("fixture", resource, "stalled replay"),
+                        deadline,
+                    )
+                    .is_err()
+            );
+        }
+        assert_eq!(stored_claim(&mut conn, &own, "fixture"), Some(newer));
+        assert_eq!(stored_claim(&mut conn, &other, "holder"), Some(held));
+        assert_eq!(stored_claim(&mut conn, &other, "fixture"), None);
+    }
+
+    /// Why: a replay that writes in time still may not outlive its request. The
+    /// stored lease, and the result replay returns, expire no later than the
+    /// deadline although the requested TTL is much longer; the claims hash
+    /// keeps a TTL.
+    #[test]
+    #[ignore = "requires disposable Redis"]
+    fn replay_claim_lease_is_capped_at_its_deadline() {
+        let (settings, mut conn) = redis_only();
+        let resource = format!("deadline-cap-{}", Uuid::new_v4());
+        let deadline = redis_now_ms(&mut conn) + 5_000;
+        let result = McpToolDispatch::new(&settings)
+            .claim_resource_before_deadline(&claim_args("fixture", &resource, "in time"), deadline)
+            .unwrap();
+        assert_eq!(result["status"], "granted");
+        let stored = stored_claim(&mut conn, &resource, "fixture").expect("lease written");
+        assert!(millis(&stored["expires_at"]) <= deadline, "{stored}");
+        assert_eq!(stored, result, "the caller sees exactly the stored lease");
+        let ttl: i64 = redis::cmd("PTTL")
+            .arg(crate::channels::claims_key(&resource))
+            .query(&mut conn)
+            .unwrap();
+        assert!(ttl > 0, "claims hash keeps a TTL: {ttl}");
+    }
+
+    /// Why: the defect end to end, through hub admission. The handler is
+    /// admitted in time, then stalls (test seam) until Redis passes the
+    /// request's deadline before the lease write. The write must refuse, so
+    /// admission answers pending with no lease stored, and the next replay is
+    /// superseded in Redis time. This fails if admission does not pass the
+    /// deadline to the write, or if the deadline is checked before the stall
+    /// rather than atomically with the write.
+    #[test]
+    #[ignore = "requires disposable Redis and PostgreSQL"]
+    fn replay_claim_stalled_past_its_deadline_before_the_write_stores_no_lease() {
+        let (mut settings, mut conn) = fixture();
+        settings.database_url = None;
+        let resource = format!("deadline-stall-{}", Uuid::new_v4());
+        let mut claim = request(
+            &mut conn,
+            Operation::ClaimRequest,
+            json!({"agent":"fixture","resource":resource,"lease_ttl_seconds":60}),
+        );
+        // A 60 s request created 58.5 s ago: admitted with about 1.5 s left.
+        // `validate` requires expires_ms - created_ms to equal the lease TTL.
+        claim.created_ms -= 58_500;
+        claim.expires_ms -= 58_500;
+        let deadline = claim.expires_ms;
+        let env = envelope(&settings, claim);
+        let redis_url = settings.redis_url.clone();
+        crate::channels::BEFORE_CLAIM_WRITE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let mut stalled = redis::Client::open(redis_url.as_str())
+                    .unwrap()
+                    .get_connection()
+                    .unwrap();
+                wait_until_redis_passes(&mut stalled, deadline);
+            }));
+        });
+
+        let first = accept(&mut conn, &settings, &env, true).unwrap();
+        let stalled = crate::channels::BEFORE_CLAIM_WRITE.with(|hook| hook.borrow().is_none());
+        assert!(
+            stalled,
+            "positive control: the handler reached the claim write"
+        );
+        assert_eq!(first, ReplayResponse::Pending);
+        assert_eq!(stored_claim(&mut conn, &resource, "fixture"), None);
+        assert_eq!(
+            accept(&mut conn, &settings, &env, true).unwrap(),
+            ReplayResponse::Superseded
+        );
+        assert_eq!(stored_claim(&mut conn, &resource, "fixture"), None);
+    }
+
+    /// Why: positive control that the ordinary claim path is unchanged. With no
+    /// deadline the stored lease is the returned claim, its expiry is exactly
+    /// the requested TTL after its timestamp, and no deadline field appears.
+    #[test]
+    #[ignore = "requires disposable Redis"]
+    fn claim_without_a_deadline_is_unchanged() {
+        let (settings, mut conn) = redis_only();
+        let resource = format!("deadline-none-{}", Uuid::new_v4());
+        let result = McpToolDispatch::new(&settings)
+            .dispatch_tool(
+                "claim_resource",
+                &claim_args("fixture", &resource, "ordinary"),
+            )
+            .unwrap();
+        let stored = stored_claim(&mut conn, &resource, "fixture").expect("lease written");
+        assert_eq!(stored, result);
+        assert_eq!(
+            millis(&stored["expires_at"]) - millis(&stored["timestamp"]),
+            60_000
+        );
+        assert!(stored.get("deadline_ms").is_none(), "{stored}");
+    }
+
+    /// Why: the deadline is internal to replay. It must never reach any
+    /// serialized form of the claim options, so every wire and tool schema
+    /// stays byte-identical whether it is set or not.
+    #[test]
+    fn claim_options_serialize_identically_with_and_without_a_deadline() {
+        let without = crate::channels::ClaimOptions {
+            lease_ttl_seconds: 60,
+            ..crate::channels::ClaimOptions::default()
+        };
+        let with = crate::channels::ClaimOptions {
+            deadline_ms: Some(1_700_000_000_000),
+            ..without.clone()
+        };
+        assert_eq!(
+            serde_json::to_string(&with).unwrap(),
+            serde_json::to_string(&without).unwrap()
         );
     }
 }

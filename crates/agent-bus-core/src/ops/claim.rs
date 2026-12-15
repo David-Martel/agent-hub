@@ -89,6 +89,23 @@ pub fn claim_resource(
     settings: &Settings,
     request: &ClaimResourceRequest<'_>,
 ) -> Result<OwnershipClaim> {
+    claim_resource_with_deadline(settings, request, None)
+}
+
+/// [`claim_resource`] with an absolute lease deadline (milliseconds since the
+/// Unix epoch, Redis time); see [`ClaimOptions::deadline_ms`]. Durable-outbox
+/// replay uses it so a stalled handler cannot store a lease past the request's
+/// own deadline. `None` is exactly [`claim_resource`].
+///
+/// # Errors
+///
+/// As [`claim_resource`], and an error with no lease written when the deadline
+/// has passed by the time the lease would be stored.
+pub(crate) fn claim_resource_with_deadline(
+    settings: &Settings,
+    request: &ClaimResourceRequest<'_>,
+    deadline_ms: Option<u64>,
+) -> Result<OwnershipClaim> {
     let agent = non_empty(request.agent, "agent")?;
     let resource = non_empty(request.resource, "resource")?;
 
@@ -101,6 +118,7 @@ pub fn claim_resource(
         thread_id: request.thread_id.map(str::to_owned),
         lease_ttl_seconds: request.lease_ttl_seconds.max(1),
         scope: request.scope.clone(),
+        deadline_ms,
     };
     crate::channels::claim_resource_with_options(
         settings,

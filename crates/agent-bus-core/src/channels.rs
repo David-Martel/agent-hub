@@ -246,6 +246,14 @@ pub struct ClaimOptions {
     /// the resource name (machine-global patterns → `Machine`, else `Repo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<ResourceScope>,
+    /// Absolute lease deadline, milliseconds since the Unix epoch in Redis
+    /// time. Set only by durable-outbox replay, whose request carries one.
+    /// When set, the lease is written only while Redis `TIME` is before it,
+    /// atomically, and its `expires_at` is capped to it. `None` keeps the
+    /// ordinary claim path unchanged. Never serialized: it is not part of any
+    /// wire or tool schema.
+    #[serde(skip)]
+    pub deadline_ms: Option<u64>,
 }
 
 /// An ownership claim for a resource (file, directory, etc.).
@@ -441,6 +449,68 @@ fn compute_expiry(now: DateTime<Utc>, ttl_seconds: u64) -> String {
     format_timestamp(now + chrono::TimeDelta::seconds(i64::try_from(ttl).unwrap_or(i64::MAX)))
 }
 
+/// [`compute_expiry`], but never later than `deadline_ms` (Unix epoch ms).
+fn compute_expiry_before(now: DateTime<Utc>, ttl_seconds: u64, deadline_ms: u64) -> String {
+    let ttl = ttl_seconds.max(1);
+    let by_ttl = now + chrono::TimeDelta::seconds(i64::try_from(ttl).unwrap_or(i64::MAX));
+    match DateTime::<Utc>::from_timestamp_millis(i64::try_from(deadline_ms).unwrap_or(i64::MAX)) {
+        Some(deadline) if deadline < by_ttl => format_timestamp(deadline),
+        _ => format_timestamp(by_ttl),
+    }
+}
+
+/// Lease expiry for a new claim: the TTL, capped at the deadline when one is set.
+fn lease_expiry(now: DateTime<Utc>, options: &ClaimOptions) -> String {
+    match options.deadline_ms {
+        None => compute_expiry(now, options.lease_ttl_seconds),
+        Some(deadline_ms) => compute_expiry_before(now, options.lease_ttl_seconds, deadline_ms),
+    }
+}
+
+/// Persist through the ordinary path, or the deadline-guarded one when set.
+fn persist_claims_for(
+    conn: &mut redis::Connection,
+    key: &str,
+    claims: &[OwnershipClaim],
+    now: DateTime<Utc>,
+    deadline_ms: Option<u64>,
+) -> Result<()> {
+    #[cfg(test)]
+    stall_before_claim_write();
+    match deadline_ms {
+        None => persist_claims(conn, key, claims, now),
+        Some(deadline_ms) => persist_claims_before_deadline(conn, key, claims, now, deadline_ms),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: runs once, on this thread, just before the next claim write,
+    /// to stand in for a handler that stalls between admission and the write.
+    pub(crate) static BEFORE_CLAIM_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn stall_before_claim_write() {
+    if let Some(stall) = BEFORE_CLAIM_WRITE.with(|hook| hook.borrow_mut().take()) {
+        stall();
+    }
+}
+
+/// Writes the claims hash only while Redis `TIME` is before `ARGV[1]`, as one
+/// script so no stall can separate the check from the write. `ARGV[2]` is the
+/// hash TTL in seconds; agent/claim pairs follow. Returns 1 when written.
+const PERSIST_CLAIMS_BEFORE_DEADLINE: &str = r"
+local time = redis.call('TIME')
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+if now >= tonumber(ARGV[1]) then return 0 end
+redis.call('DEL', KEYS[1])
+for index = 3, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[index], ARGV[index + 1]) end
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+";
+
 fn claim_expired(claim: &OwnershipClaim, now: DateTime<Utc>) -> bool {
     claim
         .expires_at
@@ -550,6 +620,47 @@ fn persist_claims(
         })?;
 
     Ok(())
+}
+
+/// [`persist_claims`] for a claim with an absolute deadline: the same hash
+/// contents and TTL, written atomically and only while Redis `TIME` is before
+/// `deadline_ms`. Fails, writing nothing, once the deadline has passed.
+fn persist_claims_before_deadline(
+    conn: &mut redis::Connection,
+    key: &str,
+    claims: &[OwnershipClaim],
+    now: DateTime<Utc>,
+    deadline_ms: u64,
+) -> Result<()> {
+    crate::validation::reject_nul_bytes(key, "claim_key")?;
+    let mut pairs = Vec::with_capacity(claims.len() * 2);
+    for claim in claims {
+        validate_claim_nul_fields(claim)?;
+        pairs.push(claim.agent.clone());
+        pairs.push(
+            serde_json::to_string(claim).map_err(|e| {
+                crate::error::AgentBusError::Internal(format!("serialize claim: {e}"))
+            })?,
+        );
+    }
+    let written: i64 = redis::Script::new(PERSIST_CLAIMS_BEFORE_DEADLINE)
+        .key(key)
+        .arg(deadline_ms)
+        // A lease capped under a second away would give EXPIRE 0, which deletes
+        // the hash at once; the ordinary path never computes less than 1.
+        .arg(claims_hash_ttl_seconds(claims, now).max(1))
+        .arg(pairs)
+        .invoke(conn)
+        .map_err(|e| {
+            crate::error::AgentBusError::Internal(format!("deadline claim write failed: {e}"))
+        })?;
+    if written == 1 {
+        Ok(())
+    } else {
+        Err(crate::error::AgentBusError::InvalidParams(
+            "claim deadline passed before the lease was written; no lease stored".to_owned(),
+        ))
+    }
 }
 
 fn validate_claim_nul_fields(claim: &OwnershipClaim) -> Result<()> {
@@ -1420,7 +1531,7 @@ pub fn claim_resource_with_options(
     let mut conn = connect(settings)?;
     let now = Utc::now();
     let ts = format_timestamp(now);
-    let expires_at = Some(compute_expiry(now, options.lease_ttl_seconds));
+    let expires_at = Some(lease_expiry(now, options));
 
     let mut claims = load_active_claims(&mut conn, &key)?;
     claims.retain(|claim| claim.agent != agent);
@@ -1446,7 +1557,7 @@ pub fn claim_resource_with_options(
     });
 
     recompute_claim_statuses(&mut claims);
-    persist_claims(&mut conn, &key, &claims, now)?;
+    persist_claims_for(&mut conn, &key, &claims, now, options.deadline_ms)?;
 
     let mut claim = claims
         .iter()
