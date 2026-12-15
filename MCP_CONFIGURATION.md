@@ -129,7 +129,7 @@ For intentional cross-machine exposure, install the service with
 `scripts\install-agent-hub-service.ps1 -AllowRemote`, use a stable hostname
 rather than a numeric LAN IP in client configs, and validate with:
 
-`pwsh -NoLogo -NoProfile -File scripts\cross-machine-health.ps1 -Strict -CheckAuth`
+`pwsh -NoLogo -NoProfile -File scripts\cross-machine-health.ps1 -Hosts <hub-host> -Strict -CheckAuth`
 
 See [docs/agent-client-installation.md](./docs/agent-client-installation.md)
 for version minimums, install/validate workflow, and multi-agent operating
