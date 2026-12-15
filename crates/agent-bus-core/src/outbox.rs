@@ -329,6 +329,11 @@ pub struct FlushReport {
     pub rejected: usize,
     pub remaining: usize,
     pub blocked_request: Option<Uuid>,
+    /// The queue is blocked by an attempted claim whose `expires_ms` has passed
+    /// on this client's clock. Informational only: the client never settles a
+    /// claim on its own clock (it can run ahead of the hub). The hub settles it
+    /// as `Superseded` in Redis time on the next replay it answers.
+    pub blocked_claim_past_local_deadline: bool,
     pub results: BTreeMap<Uuid, Value>,
     pub dispositions: BTreeMap<Uuid, Disposition>,
 }
@@ -806,7 +811,14 @@ impl Journal {
         Ok(())
     }
 
-    /// Flush in sequence; a retryable or indeterminate claim stops the queue.
+    /// Flush in sequence; a retryable or indeterminate request stops the queue.
+    ///
+    /// Order is kept on purpose: a later request never overtakes an earlier one
+    /// the authority has not settled. An attempted request is settled only by
+    /// the authority's answer, never by `now_ms`. When the head is an attempted
+    /// claim past its own `expires_ms`, the report sets
+    /// `blocked_claim_past_local_deadline`; the hub settles that claim as
+    /// `Superseded` in Redis time once it answers.
     ///
     /// # Errors
     /// Durable settlement failure; retain the same ID for subsequent replay.
@@ -873,6 +885,16 @@ impl Journal {
                     report.superseded += 1;
                 }
                 Ok(ReplayResponse::Pending) | Err(ReplayFailure::Transport) => {
+                    // An indeterminate answer never settles a request here, not
+                    // even a claim past its own deadline: this clock can run
+                    // ahead of the hub's, and a Transport failure may mean the
+                    // hub was never asked. The hub settles an expired claim
+                    // itself, in Redis time, on the next replay it answers.
+                    // The flag only tells the operator why the queue waits.
+                    report.blocked_claim_past_local_deadline = request.operation
+                        == Operation::ClaimRequest
+                        && request.expires_ms != 0
+                        && now_ms >= request.expires_ms;
                     report.blocked_request = Some(request.request_id);
                     break;
                 }
@@ -1420,5 +1442,208 @@ mod tests {
         );
         assert_eq!(transport.calls.borrow().len(), 2);
         assert_eq!(transport.calls.borrow()[0], claim.request_id);
+    }
+
+    /// Records every replayed request ID and answers each operation as configured.
+    struct Scripted {
+        calls: RefCell<Vec<Uuid>>,
+        claim: Result<ReplayResponse, ReplayFailure>,
+        /// Answer for every other operation; None applies it.
+        other: Option<Result<ReplayResponse, ReplayFailure>>,
+    }
+    impl Scripted {
+        fn new(claim: Result<ReplayResponse, ReplayFailure>) -> Self {
+            Self {
+                calls: RefCell::new(vec![]),
+                claim,
+                other: None,
+            }
+        }
+        fn down() -> Self {
+            Self {
+                other: Some(Err(ReplayFailure::Transport)),
+                ..Self::new(Err(ReplayFailure::Transport))
+            }
+        }
+    }
+    impl ReplayTransport for Scripted {
+        fn replay(&self, request: &ReplayRequest) -> Result<ReplayResponse, ReplayFailure> {
+            self.calls.borrow_mut().push(request.request_id);
+            if request.operation == Operation::ClaimRequest {
+                self.claim.clone()
+            } else if let Some(other) = &self.other {
+                other.clone()
+            } else {
+                Ok(ReplayResponse::Applied {
+                    result: serde_json::json!({"id":request.request_id}),
+                })
+            }
+        }
+    }
+
+    /// A claim followed by a send, with the claim already attempted (durably
+    /// marked) while the authority gave no answer.
+    fn attempted_claim_then_send(temp: &NamedTempFile) -> (Journal, ReplayRequest, ReplayRequest) {
+        let mut journal = open(temp);
+        let claim = journal
+            .enqueue(
+                Operation::ClaimRequest,
+                ClientSurface::Mcp,
+                serde_json::json!({"agent":"test","resource":"owned-resource","lease_ttl_seconds":1})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                100,
+            )
+            .unwrap();
+        let later = journal
+            .enqueue(
+                Operation::Send,
+                ClientSurface::Mcp,
+                send("after claim"),
+                101,
+            )
+            .unwrap();
+        let down = Scripted::new(Err(ReplayFailure::Transport));
+        assert_eq!(journal.flush(&down, 102, 10).unwrap().remaining, 2);
+        (journal, claim, later)
+    }
+
+    /// Why: the client's clock can run ahead of the hub's (Redis accepts up to
+    /// 300 s of client-ahead skew), and a `Transport` failure can occur with no
+    /// outbound attempt at all, for example when the shared replay budget is spent.
+    /// Settling an attempted claim on the local clock could therefore retire a
+    /// lease the hub still holds. The hub settles expiry itself, in Redis time
+    /// (`outbox_replay.lua` answers `superseded` once `expires_ms <= TIME`).
+    /// Expected: past the local deadline an indeterminate answer still blocks in
+    /// order, retires nothing (durably), asks the authority every time, and
+    /// reports the blocked claim as past its local deadline.
+    #[test]
+    fn attempted_claim_past_local_deadline_is_never_settled_by_the_client() {
+        for (label, answer) in [
+            ("transport", Err(ReplayFailure::Transport)),
+            ("pending", Ok(ReplayResponse::Pending)),
+        ] {
+            let temp = NamedTempFile::new().unwrap();
+            let (mut journal, claim, later) = attempted_claim_then_send(&temp);
+            let transport = Scripted::new(answer);
+            let report = journal.flush(&transport, claim.expires_ms + 1, 10).unwrap();
+            assert_eq!(
+                *transport.calls.borrow(),
+                vec![claim.request_id],
+                "{label}: the authority is asked, and only about the head"
+            );
+            assert_eq!(
+                (report.expired, report.superseded, report.remaining),
+                (0, 0, 2),
+                "{label}: nothing is settled on the local clock"
+            );
+            assert_eq!(report.dispositions.get(&claim.request_id), None, "{label}");
+            assert_eq!(report.blocked_request, Some(claim.request_id), "{label}");
+            assert!(report.blocked_claim_past_local_deadline, "{label}");
+            drop(journal);
+            let reopened = open(&temp);
+            let ids: Vec<_> = reopened.pending().map(|r| r.request_id).collect();
+            assert_eq!(ids, vec![claim.request_id, later.request_id], "{label}");
+        }
+    }
+
+    /// Why: positive control for the flag and for blocking. Before the local
+    /// deadline the same answers block and the flag stays clear; `Pending` is
+    /// covered as well as `Transport`.
+    #[test]
+    fn attempted_claim_before_local_deadline_blocks_without_the_flag() {
+        for (label, answer) in [
+            ("transport", Err(ReplayFailure::Transport)),
+            ("pending", Ok(ReplayResponse::Pending)),
+        ] {
+            let temp = NamedTempFile::new().unwrap();
+            let (mut journal, claim, _later) = attempted_claim_then_send(&temp);
+            let report = journal
+                .flush(&Scripted::new(answer), claim.expires_ms - 1, 10)
+                .unwrap();
+            assert_eq!(
+                (report.expired, report.remaining, report.blocked_request),
+                (0, 2, Some(claim.request_id)),
+                "{label}"
+            );
+            assert!(!report.blocked_claim_past_local_deadline, "{label}");
+        }
+    }
+
+    /// Why: the deadline boundary. `expires_ms` is the first instant the claim
+    /// is past its deadline (the same `>=` the never-attempted expiry uses), so
+    /// the flag turns on exactly there and one millisecond earlier it is off.
+    #[test]
+    fn local_deadline_flag_turns_on_exactly_at_expires_ms() {
+        let temp = NamedTempFile::new().unwrap();
+        let (mut journal, claim, _later) = attempted_claim_then_send(&temp);
+        let down = Scripted::new(Err(ReplayFailure::Transport));
+        let before = journal.flush(&down, claim.expires_ms - 1, 10).unwrap();
+        let at = journal.flush(&down, claim.expires_ms, 10).unwrap();
+        assert!(!before.blocked_claim_past_local_deadline);
+        assert!(at.blocked_claim_past_local_deadline);
+        assert_eq!((at.expired, at.remaining), (0, 2));
+    }
+
+    /// Why: the stall the flag describes ends when the hub answers. Once the hub
+    /// says `Superseded` in Redis time, the claim settles and the send queued
+    /// behind it drains in order on the same flush.
+    #[test]
+    fn trailing_send_drains_once_the_hub_supersedes_the_claim() {
+        let temp = NamedTempFile::new().unwrap();
+        let (mut journal, claim, later) = attempted_claim_then_send(&temp);
+        let stalled = journal
+            .flush(
+                &Scripted::new(Err(ReplayFailure::Transport)),
+                claim.expires_ms + 1,
+                10,
+            )
+            .unwrap();
+        assert!(stalled.blocked_claim_past_local_deadline);
+        let hub = Scripted::new(Ok(ReplayResponse::Superseded));
+        let report = journal.flush(&hub, claim.expires_ms + 2, 10).unwrap();
+        assert_eq!(
+            *hub.calls.borrow(),
+            vec![claim.request_id, later.request_id]
+        );
+        assert_eq!(
+            (report.superseded, report.applied, report.remaining),
+            (1, 1, 0)
+        );
+        assert_eq!(
+            report.dispositions.get(&claim.request_id),
+            Some(&Disposition::Superseded)
+        );
+        assert_eq!(report.blocked_request, None);
+        assert!(!report.blocked_claim_past_local_deadline);
+    }
+
+    /// Why: an attempted presence keeps its identity after expiry so the hub's
+    /// cached reply can repair PostgreSQL history (docs/durable-outbox.md). It
+    /// still blocks, and the claim-only flag stays clear.
+    #[test]
+    fn expired_attempted_presence_still_blocks_without_the_claim_flag() {
+        let temp = NamedTempFile::new().unwrap();
+        let mut journal = open(&temp);
+        let presence = journal
+            .enqueue(
+                Operation::Presence,
+                ClientSurface::Mcp,
+                serde_json::json!({"agent":"test","status":"online","ttl_seconds":1})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                100,
+            )
+            .unwrap();
+        let down = Scripted::down();
+        journal.flush(&down, 101, 10).unwrap();
+        let report = journal.flush(&down, presence.expires_ms + 1, 10).unwrap();
+        assert_eq!(
+            (report.expired, report.remaining, report.blocked_request),
+            (0, 1, Some(presence.request_id))
+        );
+        assert!(!report.blocked_claim_past_local_deadline);
     }
 }
