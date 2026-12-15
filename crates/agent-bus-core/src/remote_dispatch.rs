@@ -440,6 +440,10 @@ mod tests {
         remote_tool_result: RefCell<Option<Value>>,
         remote_tool_error: bool,
         probed: RefCell<Vec<String>>,
+        /// How long each probe takes to answer, consumed in order (no delay
+        /// once empty), so a test can make a re-probe's measured round trip
+        /// differ from the first one's.
+        probe_delays: RefCell<std::collections::VecDeque<Duration>>,
         called: RefCell<Vec<(String, String)>>,
     }
 
@@ -450,6 +454,9 @@ mod tests {
 
         fn probe_health(&self, url: &str) -> Option<ProbeInfo> {
             self.probed.borrow_mut().push(url.to_owned());
+            if let Some(delay) = self.probe_delays.borrow_mut().pop_front() {
+                std::thread::sleep(delay);
+            }
             self.healthy_urls
                 .contains(&url.to_owned())
                 .then(|| ProbeInfo {
@@ -473,6 +480,20 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| serde_json::json!({"ok": true, "remote": true})))
         }
+    }
+
+    /// `backend` with each probe's measured round trip replaced by zero. A
+    /// healthy probe keeps `Some`, so which routes answered is still compared;
+    /// only the wall-clock measurement, which no test controls, is dropped.
+    fn without_round_trip(backend: &HubBackend) -> HubBackend {
+        let mut backend = backend.clone();
+        if let HubBackend::Remote { probes, .. } | HubBackend::Offline { probes, .. } = &mut backend
+        {
+            for probe in probes {
+                probe.rtt_ms = probe.rtt_ms.map(|_| 0);
+            }
+        }
+        backend
     }
 
     fn test_settings(server_urls: &[String]) -> Settings {
@@ -749,6 +770,12 @@ mod tests {
     /// call. Uses a candidate list not reused by any other test in this
     /// module, since the cache is keyed by candidate-list content and is
     /// process-wide.
+    ///
+    /// Detects: a re-probe that resolves a different route after invalidation.
+    /// The re-probe is made 25 ms slower than the first probe, so its measured
+    /// round trip always differs: the routes are compared with every field
+    /// except that measurement. Comparing it made this test fail whenever the
+    /// two instant fake probes were timed a millisecond apart (#275 CI).
     #[test]
     fn resolve_backend_is_cached_briefly_and_invalidated_on_call_failure() {
         let candidates = [
@@ -759,6 +786,7 @@ mod tests {
         let transport = FakeTransport {
             healthy_urls: vec!["http://cache-test-a:8400".to_owned()],
             remote_tool_error: true,
+            probe_delays: RefCell::new([Duration::ZERO, Duration::from_millis(25)].into()),
             ..Default::default()
         };
         let dispatch = RoutingDispatch::new(&settings, transport);
@@ -795,7 +823,8 @@ mod tests {
 
         let third = dispatch.resolve_backend();
         assert_eq!(
-            third, first,
+            without_round_trip(&third),
+            without_round_trip(&first),
             "same candidates/transport still resolve the same way"
         );
         assert_eq!(
