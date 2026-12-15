@@ -2,11 +2,13 @@
 
 Protects: the persistent self-hosted runners, and any repository secret, of this
 PUBLIC repository.
-Detects: a `pull_request` job on a self-hosted label, or one that reads
-`secrets.*`, without the job-level same-repository guard; `pull_request_target`
-anywhere; `issue_comment` reaching a self-hosted job; and any `workflow_run` job
-on a self-hosted runner. It runs with the base repository's write token, and
-the self-hosted runners' job-started admission hook refuses `workflow_run`
+Detects: a `pull_request` job on a runner that is not provably GitHub-hosted, or
+one that reads `secrets.*`, without the job-level same-repository guard;
+`pull_request_target` anywhere; `issue_comment` reaching such a job; and any
+`workflow_run` job on such a runner. Only a single known GitHub-hosted label
+counts as hosted (`is_self_hosted`); anything else fails closed. A
+`workflow_run` job runs with the base repository's write token, and the
+self-hosted runners' job-started admission hook refuses `workflow_run`
 (sentinel-utils ci-runners/dtm-super-nuc/README.md, "Public-repository
 admission"), so such a job would also never run there.
 Needs: the checked-in workflow files only. Stdlib only, because this suite also
@@ -101,6 +103,25 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+def _strip_comment(line: str) -> str:
+    """Drop a YAML comment: `#` at line start or after whitespace, outside quotes.
+
+    Without this, `runs-on: # note` read the comment as the value, `  a: # note`
+    dropped the job, and a column-0 comment ended the `on:`/`jobs:` scan, each
+    passing a self-hosted job unchecked (gemini review of #282).
+    """
+    quote = ""
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip()
+    return line
+
+
 def _block_value(lines: list[str], i: int, indent: int) -> tuple[str, int]:
     """A scalar that may continue on deeper lines (plain, or `>`/`|` folded)."""
     _, _, rest = lines[i].strip().partition(":")
@@ -115,12 +136,12 @@ def _block_value(lines: list[str], i: int, indent: int) -> tuple[str, int]:
     # `- self-hosted` on the same column). Skipping it read runs-on as empty and
     # passed a self-hosted job (codex review of #237).
     if not rest:
-        while (
-            j < len(lines)
-            and _indent(lines[j]) == indent
-            and lines[j].lstrip().startswith("- ")
+        while j < len(lines) and (
+            not lines[j].strip()
+            or (_indent(lines[j]) == indent and lines[j].lstrip().startswith("- "))
         ):
-            vals.append(lines[j].strip())
+            if lines[j].strip():
+                vals.append(lines[j].strip())
             j += 1
     return " ".join(vals), j
 
@@ -134,9 +155,12 @@ def parse_workflow(text: str) -> tuple[set[str], dict[str, dict[str, str]]]:
     """Triggers and, per job, its `runs-on`, `if` and full text.
 
     Fits this repository's style: two-space indentation, `on:` inline or as a
-    mapping, and jobs under a top-level `jobs:`.
+    mapping, and jobs under a top-level `jobs:`. Structure is read from
+    comment-stripped lines; a job's `text` keeps the raw lines, so a ` #` inside
+    a shell step cannot hide a `secrets.` reference from the check.
     """
-    lines = text.splitlines()
+    raw = text.splitlines()
+    lines = [_strip_comment(line) for line in raw]
     triggers: set[str] = set()
     jobs: dict[str, dict[str, str]] = {}
     i = 0
@@ -164,12 +188,12 @@ def parse_workflow(text: str) -> tuple[set[str], dict[str, dict[str, str]]]:
                     j += 1
                     continue
                 if current is not None:
-                    jobs[current]["text"] += lines[j] + "\n"
+                    jobs[current]["text"] += raw[j] + "\n"
                     k = re.match(r"^    (runs-on|if):", lines[j])
                     if k:
                         value, nxt = _block_value(lines, j, 4)
                         jobs[current][k.group(1)] = value
-                        for extra in lines[j + 1 : nxt]:
+                        for extra in raw[j + 1 : nxt]:
                             jobs[current]["text"] += extra + "\n"
                         j = nxt
                         continue
@@ -180,9 +204,26 @@ def parse_workflow(text: str) -> tuple[set[str], dict[str, dict[str, str]]]:
     return triggers, jobs
 
 
+# GitHub-hosted image labels (case-insensitive, as GitHub matches them).
+HOSTED_LABEL = re.compile(
+    r"(?i)^(ubuntu-(latest|slim|\d+\.\d+(-arm)?)"
+    r"|windows-(latest|\d{4}|11-arm)"
+    r"|macos-(latest|\d+)(-(large|xlarge|intel))?)$"
+)
+
+
 def is_self_hosted(runs_on: str) -> bool:
-    # An expression may resolve to a self-hosted label: treat it as self-hosted.
-    return "self-hosted" in runs_on or "${{" in runs_on
+    """False only for one known GitHub-hosted label; everything else fails closed.
+
+    A runner needs no `self-hosted` label to be self-hosted: custom labels alone
+    (`[Linux, X64, agent-hub-local]`), a runner group (`group: Default`), a case
+    variant (`Self-Hosted`), an expression, or an empty value (a reusable-workflow
+    `uses:` job, whose runner is chosen in the callee) can all land on one
+    (gemini review of #282). So the checker names what is hosted, not what isn't.
+    """
+    labels = [t.strip(" []'\"-") for t in runs_on.split(",")]
+    labels = [t for t in labels if t]
+    return not (len(labels) == 1 and HOSTED_LABEL.match(labels[0]))
 
 
 def violations(name: str, text: str) -> list[str]:
@@ -233,6 +274,33 @@ UNSAFE = {
     + "  workflow_dispatch:\njobs:\n  decide:\n    runs-on:\n"
     + "    - self-hosted\n    - Linux\n    - X64\n    steps:\n"
     + "      - run: gh pr merge 1\n",
+    # gemini review of #282, P1 1: self-hosted without the `self-hosted` label.
+    "custom labels only": HEAD + "  a:\n    runs-on: [Linux, X64, agent-hub-local]\n",
+    "runner group block": HEAD + "  a:\n    runs-on:\n      group: Default\n",
+    "runner group flow": HEAD + "  a:\n    runs-on: { group: Default }\n",
+    "case variant": HEAD + "  a:\n    runs-on: [Self-Hosted, Linux]\n",
+    # gemini review of #282, P1 2: comments that hid runs-on or a whole job.
+    "inline comment on runs-on": HEAD
+    + "  a:\n    runs-on: # note\n    - self-hosted\n",
+    "inline comment before expression sequence": HEAD
+    + "  a:\n    runs-on: # note\n    - ${{ matrix.r }}\n",
+    "comment line before sequence": HEAD
+    + "  a:\n    runs-on:\n    # pick one\n    - self-hosted\n",
+    "inline comment on job header": HEAD + "  a: # note\n    runs-on: [self-hosted]\n",
+    "column-0 comment in jobs": HEAD + "# lint\n  a:\n    runs-on: [self-hosted]\n",
+    "column-0 comment in on": "on:\n# triggers\n  pull_request:\njobs:\n"
+    + "  a:\n    runs-on: [self-hosted]\n",
+    # gemini review of #282, P2: workflow_run reaching a runner that is not
+    # provably hosted, through an expression or a reusable-workflow callee.
+    "workflow_run expression runs-on": "on:\n  workflow_run:\njobs:\n"
+    + "  a:\n    runs-on: ${{ matrix.r }}\n",
+    "workflow_run reusable workflow": "on:\n  workflow_run:\njobs:\n"
+    + "  a:\n    uses: ./.github/workflows/ci.yml\n",
+    # Actions interpolates the expression before the shell sees the `#`, so the
+    # secret reaches the script; comment stripping must not hide it.
+    "secret after a shell hash": HEAD
+    + "  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+    + "      - run: echo x #${{ secrets.T }}\n",
 }
 GUARDED = (
     HEAD
@@ -243,6 +311,12 @@ GUARDED = (
     + "  c:\n    runs-on: ubuntu-latest\n"
     + "  d:\n    runs-on:\n    - self-hosted\n"
     + f"    if: (github.event_name != 'pull_request' || {GUARD}) && !cancelled()\n"
+    # Hosted jobs with comments and a case variant stay hosted, and a ` #`
+    # inside a quoted value is not a comment.
+    + "  e: # hosted\n    runs-on: ubuntu-latest # pinned image\n"
+    + "  f:\n    runs-on: [Windows-Latest]\n"
+    + "  g:\n    runs-on:\n    # one label\n    - ubuntu-24.04\n"
+    + "    steps:\n      - run: echo 'a # b'\n"
 )
 # A workflow_run job on a GitHub-hosted runner is the sanctioned shape.
 GUARDED_WORKFLOW_RUN = (

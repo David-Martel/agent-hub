@@ -259,8 +259,11 @@ cancelled, while a running main validation is allowed to finish.
 
 Job-level same-repository guards limit fleet validation to trusted event paths.
 The [fork guard tests](../scripts/ci/test_workflow_fork_guard.py) check those
-guards against actual workflow source and unsafe controls. They also refuse any
-`workflow_run` job on a self-hosted label. Such a job runs with this
+guards against actual workflow source and unsafe controls. Only a single known
+GitHub-hosted label (`ubuntu-latest`, `windows-2025`, `macos-15` and the like)
+counts as hosted; custom labels, runner groups, expressions and reusable-workflow
+jobs count as self-hosted, so an unrecognised shape fails closed. The tests also
+refuse any `workflow_run` job on such a runner. Such a job runs with this
 repository's write token, and the fleet runners' job-started admission hook
 refuses `workflow_run`, so it would never run there anyway. That is why
 [`dependabot-automerge.yml`](../.github/workflows/dependabot-automerge.yml)
