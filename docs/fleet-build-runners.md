@@ -259,7 +259,12 @@ cancelled, while a running main validation is allowed to finish.
 
 Job-level same-repository guards limit fleet validation to trusted event paths.
 The [fork guard tests](../scripts/ci/test_workflow_fork_guard.py) check those
-guards against actual workflow source and unsafe controls. The native Windows
+guards against actual workflow source and unsafe controls. They also refuse any
+`workflow_run` job on a self-hosted label. Such a job runs with this
+repository's write token, and the fleet runners' job-started admission hook
+refuses `workflow_run`, so it would never run there anyway. That is why
+[`dependabot-automerge.yml`](../.github/workflows/dependabot-automerge.yml)
+runs on `ubuntu-latest`; it needs only python3, jq and gh. The native Windows
 build job has read-only repository access and removes checkout credentials after
 fetch. Worker accounts need isolation from developer, live-bus, cloud-token and
 signing credentials. Verify runner access and GitHub approval settings before

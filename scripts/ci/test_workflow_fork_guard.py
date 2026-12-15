@@ -4,8 +4,11 @@ Protects: the persistent self-hosted runners, and any repository secret, of this
 PUBLIC repository.
 Detects: a `pull_request` job on a self-hosted label, or one that reads
 `secrets.*`, without the job-level same-repository guard; `pull_request_target`
-anywhere; `issue_comment` reaching a self-hosted job; and a `workflow_run` job
-that checks out code on a self-hosted runner.
+anywhere; `issue_comment` reaching a self-hosted job; and any `workflow_run` job
+on a self-hosted runner. It runs with the base repository's write token, and
+the self-hosted runners' job-started admission hook refuses `workflow_run`
+(sentinel-utils ci-runners/dtm-super-nuc/README.md, "Public-repository
+admission"), so such a job would also never run there.
 Needs: the checked-in workflow files only. Stdlib only, because this suite also
 runs on hosted Windows without PyYAML.
 Breadcrumb: .github/workflows/ci.yml (job `if:` guards); git-guard's
@@ -193,9 +196,8 @@ def violations(name: str, text: str) -> list[str]:
         if self_hosted and "issue_comment" in triggers:
             found.append(f"{where}: issue_comment starts a self-hosted job")
         body = spec["text"]
-        runs_code = "actions/checkout" in body or re.search(r"uses:\s*\./", body)
-        if self_hosted and "workflow_run" in triggers and runs_code:
-            found.append(f"{where}: workflow_run checks out code on self-hosted")
+        if self_hosted and "workflow_run" in triggers:
+            found.append(f"{where}: workflow_run starts a self-hosted job")
         exposed = self_hosted or "secrets." in body
         if "pull_request" in triggers and exposed and not is_guarded(spec["if"]):
             found.append(f"{where}: pull_request job {UNGUARDED}")
@@ -225,6 +227,12 @@ UNSAFE = {
     "workflow_run checkout": "on:\n  workflow_run:\njobs:\n"
     + "  a:\n    runs-on: [self-hosted]\n    steps:\n"
     + "      - uses: actions/checkout@v7\n",
+    # dependabot-automerge.yml's decide job before it moved to ubuntu-latest:
+    # no checkout, but a write token on a runner whose admission hook refuses it.
+    "workflow_run without checkout": "on:\n  workflow_run:\n"
+    + "  workflow_dispatch:\njobs:\n  decide:\n    runs-on:\n"
+    + "    - self-hosted\n    - Linux\n    - X64\n    steps:\n"
+    + "      - run: gh pr merge 1\n",
 }
 GUARDED = (
     HEAD
@@ -235,6 +243,11 @@ GUARDED = (
     + "  c:\n    runs-on: ubuntu-latest\n"
     + "  d:\n    runs-on:\n    - self-hosted\n"
     + f"    if: (github.event_name != 'pull_request' || {GUARD}) && !cancelled()\n"
+)
+# A workflow_run job on a GitHub-hosted runner is the sanctioned shape.
+GUARDED_WORKFLOW_RUN = (
+    "on:\n  workflow_run:\njobs:\n  decide:\n    runs-on: ubuntu-latest\n"
+    "    steps:\n      - run: gh pr merge 1\n"
 )
 
 
@@ -258,6 +271,7 @@ class WorkflowForkGuardTest(unittest.TestCase):
             with self.subTest(label):
                 self.assertTrue(violations("fixture.yml", text), label)
         self.assertEqual(violations("fixture.yml", GUARDED), [])
+        self.assertEqual(violations("fixture.yml", GUARDED_WORKFLOW_RUN), [])
 
 
 if __name__ == "__main__":
