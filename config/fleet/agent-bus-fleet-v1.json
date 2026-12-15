@@ -43,43 +43,6 @@
       ]
     },
     {
-      "id": "spark-0060",
-      "connection": "ssh-linux",
-      "ssh_host": "spark-0060",
-      "os": "linux",
-      "architecture": "aarch64",
-      "role": "client-builder",
-      "canonical_repo": "/home/damartel/dev/repos/agent-hub",
-      "cli_path": "/home/damartel/.local/bin/agent-bus",
-      "config_path": "/home/damartel/.config/agent-bus/config.json",
-      "client_server_url": "http://agent-bus-hub:8400",
-      "auth_source": "client-config",
-      "required_config_mode": "600",
-      "required_active_services": [],
-      "required_inactive_services": [
-        "agent-bus-relay.service"
-      ]
-    },
-    {
-      "id": "spark-3066",
-      "connection": "ssh-linux",
-      "ssh_host": "spark-3066",
-      "os": "linux",
-      "architecture": "aarch64",
-      "role": "client-builder",
-      "canonical_repo": "/home/damartel/dev/repos/agent-hub",
-      "cli_path": "/home/damartel/.local/bin/agent-bus",
-      "config_path": "/home/damartel/.config/agent-bus/config.json",
-      "client_server_url": "http://agent-bus-hub:8400",
-      "auth_source": "client-config",
-      "required_config_mode": "600",
-      "required_active_services": [],
-      "required_inactive_services": [
-        "agenthub.service",
-        "agent-bus-relay.service"
-      ]
-    },
-    {
       "id": "dtm-carbon-two",
       "connection": "ssh-windows",
       "ssh_host": "dtm-carbon-two.vpn.dtmventures.com",
