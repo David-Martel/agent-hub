@@ -23,8 +23,9 @@ use crate::ops::channel::{
 };
 use crate::ops::claim::{
     ClaimResourceRequest, ReleaseClaimRequest, RenewClaimRequest, ResolveClaimRequest,
-    claim_resource as ops_claim_resource, parse_resource_scope, release_claim as ops_release_claim,
-    renew_claim as ops_renew_claim, resolve_claim as ops_resolve_claim,
+    claim_resource_with_deadline as ops_claim_resource_with_deadline, parse_resource_scope,
+    release_claim as ops_release_claim, renew_claim as ops_renew_claim,
+    resolve_claim as ops_resolve_claim,
 };
 use crate::ops::inbox::{CheckInboxRequest, check_inbox};
 use crate::ops::{
@@ -639,6 +640,25 @@ impl<'a> McpToolDispatch<'a> {
         Self { settings }
     }
 
+    /// `claim_resource` for durable-outbox replay, whose request carries an
+    /// absolute deadline (milliseconds since the Unix epoch, Redis time). The
+    /// arguments are validated exactly as for [`Self::dispatch_tool`]; the lease
+    /// is written only while Redis `TIME` is before `deadline_ms` and never
+    /// expires after it. Crate-internal: the deadline is not a tool argument.
+    ///
+    /// # Errors
+    ///
+    /// As `dispatch_tool("claim_resource", ..)`, and an error with no lease
+    /// written once the deadline has passed.
+    pub(crate) fn claim_resource_before_deadline(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        deadline_ms: u64,
+    ) -> Result<Value> {
+        validate_tool_arguments("claim_resource", args)?;
+        claim_resource_from_args(self.settings, args, Some(deadline_ms))
+    }
+
     /// Dispatch a tool call by name and arguments, returning the result as JSON.
     ///
     /// # Errors
@@ -993,43 +1013,7 @@ impl<'a> McpToolDispatch<'a> {
                 }
             }
 
-            "claim_resource" => {
-                let resource = get_str(args, "resource").ok_or_else(|| {
-                    crate::error::AgentBusError::Internal("resource is required".to_string())
-                })?;
-                let agent = get_str(args, "agent").ok_or_else(|| {
-                    crate::error::AgentBusError::Internal("agent is required".to_string())
-                })?;
-                let reason = get_str_or(args, "reason", "first-edit required");
-                let mode = get_str_or(args, "mode", "exclusive");
-                let namespace = get_str(args, "namespace").map(str::to_owned);
-                let scope_kind = get_str(args, "scope_kind").map(str::to_owned);
-                let scope_path = get_str(args, "scope_path").map(str::to_owned);
-                let repo_scopes = get_string_array(args, "repo_scopes");
-                let thread_id = get_str(args, "thread_id").map(str::to_owned);
-                let lease_ttl_seconds = get_u64_or(args, "lease_ttl_seconds", 3600);
-                let scope = get_str(args, "scope")
-                    .map(parse_resource_scope)
-                    .transpose()?;
-
-                let claim = ops_claim_resource(
-                    settings,
-                    &ClaimResourceRequest {
-                        resource,
-                        agent,
-                        reason,
-                        mode,
-                        namespace: namespace.as_deref(),
-                        scope_kind: scope_kind.as_deref(),
-                        scope_path: scope_path.as_deref(),
-                        repo_scopes: &repo_scopes,
-                        thread_id: thread_id.as_deref(),
-                        lease_ttl_seconds,
-                        scope,
-                    },
-                )?;
-                Ok(serde_json::to_value(&claim)?)
-            }
+            "claim_resource" => claim_resource_from_args(settings, args, None),
 
             "renew_claim" => {
                 let resource = get_str(args, "resource").ok_or_else(|| {
@@ -1160,6 +1144,48 @@ impl<'a> McpToolDispatch<'a> {
             ))),
         }
     }
+}
+
+/// Shared by the `claim_resource` tool (no deadline) and outbox replay.
+fn claim_resource_from_args(
+    settings: &Settings,
+    args: &serde_json::Map<String, Value>,
+    deadline_ms: Option<u64>,
+) -> Result<Value> {
+    let resource = get_str(args, "resource")
+        .ok_or_else(|| crate::error::AgentBusError::Internal("resource is required".to_string()))?;
+    let agent = get_str(args, "agent")
+        .ok_or_else(|| crate::error::AgentBusError::Internal("agent is required".to_string()))?;
+    let reason = get_str_or(args, "reason", "first-edit required");
+    let mode = get_str_or(args, "mode", "exclusive");
+    let namespace = get_str(args, "namespace").map(str::to_owned);
+    let scope_kind = get_str(args, "scope_kind").map(str::to_owned);
+    let scope_path = get_str(args, "scope_path").map(str::to_owned);
+    let repo_scopes = get_string_array(args, "repo_scopes");
+    let thread_id = get_str(args, "thread_id").map(str::to_owned);
+    let lease_ttl_seconds = get_u64_or(args, "lease_ttl_seconds", 3600);
+    let scope = get_str(args, "scope")
+        .map(parse_resource_scope)
+        .transpose()?;
+
+    let claim = ops_claim_resource_with_deadline(
+        settings,
+        &ClaimResourceRequest {
+            resource,
+            agent,
+            reason,
+            mode,
+            namespace: namespace.as_deref(),
+            scope_kind: scope_kind.as_deref(),
+            scope_path: scope_path.as_deref(),
+            repo_scopes: &repo_scopes,
+            thread_id: thread_id.as_deref(),
+            lease_ttl_seconds,
+            scope,
+        },
+        deadline_ms,
+    )?;
+    Ok(serde_json::to_value(&claim)?)
 }
 
 // ---------------------------------------------------------------------------
