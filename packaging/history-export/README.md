@@ -281,6 +281,10 @@ the file), redo one of the steps above signed in as the owner, then start the
 service once; it uploads the retained job first. Moving the consent screen to
 Production avoids the seven-day expiry, and that is the owner's decision.
 
+**Dead IPv6 route.** The exporter tries the IPv4 and IPv6 addresses of the Drive API in turn, 3 seconds each, so a host
+whose IPv6 packets are dropped still finishes. Before that, a run on such a host sat in `activating` with an idle process
+for hours; `ss -tnp` shows it in `SYN-SENT` to an IPv6 address.
+
 ## Legacy SFTP drop workflow
 
 The following restricted-drop install, restore and pruning details describe retained
