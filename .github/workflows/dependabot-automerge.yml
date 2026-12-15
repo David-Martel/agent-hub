@@ -29,10 +29,13 @@ jobs:
   decide:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event ==
       'pull_request' && github.event.workflow_run.actor.login == 'dependabot[bot]')
-    runs-on:
-    - self-hosted
-    - Linux
-    - X64
+    # GitHub-hosted on purpose: this job runs on workflow_run with a write token, and the self-hosted runners'
+    # job-started admission hook refuses workflow_run (sentinel-utils ci-runners/dtm-super-nuc/README.md,
+    # "Public-repository admission"). It needs only python3 (stdlib), jq and gh, which the hosted image has.
+    runs-on: ubuntu-latest
+    # A wedged gh call must not hold this PR's concurrency group (cancel-in-progress: false)
+    # for the 360-minute default (gemini review of #282).
+    timeout-minutes: 10
     env:
       DENY_LIST_REGEX: (^|[-_])(torch|cuda|cudnn|cublas|tensorrt|nvidia|nvinfer)([-_]|$)|(^|[-_])ros[-_2]|(^|[-_])rclpy([-_]|$)
       # The vendored Decide policy holds when HELD_DIRECTORY is set (vigil-utils' caller-only directory hold).
