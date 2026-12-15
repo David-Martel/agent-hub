@@ -41,6 +41,7 @@ import base64
 import configparser
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -58,6 +59,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
+from itertools import zip_longest
 from pathlib import Path, PurePosixPath
 
 HOME = Path.home()
@@ -1195,6 +1197,57 @@ def validate_drive_bundle(root: Path) -> dict:
     return manifest
 
 
+# How long one address of the Drive API may take to accept a connection.
+CONNECT_SECONDS = 3
+
+
+def connect_any_family(address, timeout, source_address=None) -> socket.socket:
+    """Connect to the first address that answers, taking the IP families in turn.
+
+    Why: socket.create_connection tries the addresses in the resolver's order and
+    gives each one the whole request timeout. On dtm-work (2026-12-15) the IPv6
+    route dropped every packet and the Drive API name had eight IPv6 addresses
+    ahead of the IPv4 ones, so each API call waited 8 x 45 s before it worked.
+    """
+    host, port = address
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    first = [info for info in found if info[0] == found[0][0]]
+    other = [info for info in found if info[0] != found[0][0]]
+    failure = OSError("no usable address")
+    for info in (i for pair in zip_longest(first, other) for i in pair if i):
+        family, kind, proto, _, target = info
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(min(timeout, CONNECT_SECONDS))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(target)
+            sock.settimeout(timeout)
+            return sock
+        except OSError as error:
+            failure = error
+            if sock is not None:
+                sock.close()
+    raise failure
+
+
+class DriveConnection(http.client.HTTPSConnection):
+    """HTTPS with the default certificate checks and connect_any_family."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = connect_any_family
+
+
+class DriveHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(DriveConnection, req)
+
+
+DRIVE_OPENER = urllib.request.build_opener(DriveHandler)
+
+
 class DriveStore:
     """Owner-only immutable Drive writes and complete readback; no private age key."""
 
@@ -1263,7 +1316,7 @@ class DriveStore:
         )
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(request, timeout=45) as response:
+                with DRIVE_OPENER.open(request, timeout=45) as response:
                     return json.load(response)
             except urllib.error.HTTPError as error:
                 if error.code not in (429, 500, 502, 503, 504):

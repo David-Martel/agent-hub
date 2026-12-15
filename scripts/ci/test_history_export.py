@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -892,6 +893,95 @@ class DriveTests(TempDirCase):
         self.assertEqual(got, {"sha256": "a" * 64, "bytes": 3})
         self.assertEqual(seen[0][:2], ["wslpath", "-w"])
         self.assertEqual(seen[-1], ["reader", "-Path", "W:" + str(target)])
+
+
+class FakeSocket:
+    """A socket on a host where only the `live` IP family gets an answer."""
+
+    attempts = None
+    live = socket.AF_INET
+
+    def __init__(self, family, kind, proto):
+        self.family, self.timeout, self.closed = family, None, False
+
+    def settimeout(self, seconds):
+        self.timeout = seconds
+
+    def connect(self, target):
+        FakeSocket.attempts.append((self.family, self.timeout))
+        if self.family != FakeSocket.live:
+            raise TimeoutError("timed out")
+
+    def close(self):
+        self.closed = True
+
+
+class DriveConnectTests(TempDirCase):
+    V6 = tuple(
+        (socket.AF_INET6, 1, 6, "", (f"2001:db8::{n}", 443, 0, 0)) for n in range(1, 9)
+    )
+    V4 = tuple((socket.AF_INET, 1, 6, "", (f"192.0.2.{n}", 443)) for n in range(1, 9))
+
+    def connect(self, found, live):
+        FakeSocket.attempts, FakeSocket.live = [], live
+        with (
+            mock.patch.object(hx.socket, "getaddrinfo", return_value=found),
+            mock.patch.object(hx.socket, "socket", FakeSocket),
+        ):
+            return hx.connect_any_family(("drive.invalid", 443), 45)
+
+    def test_one_dead_ip_family_costs_seconds_and_not_the_whole_request_timeout(self):
+        """Protects: the nightly Drive backup on a host whose IPv6 route drops packets.
+        Detects: every IPv6 address being tried first, each with the full 45 s, which
+        is 6 minutes per API call; and the short connect limit staying on the socket,
+        which would cut off a slow answer. Needs: fake sockets, no network.
+        Breadcrumb: connect_any_family; README "Dead IPv6 route".
+        """
+        for found, live in (
+            (self.V6 + self.V4, socket.AF_INET),
+            (self.V4 + self.V6, socket.AF_INET6),
+        ):
+            sock = self.connect(found, live)
+            self.assertEqual(sock.family, live)
+            self.assertEqual(sock.timeout, 45)
+            waited = [wait for family, wait in FakeSocket.attempts if family != live]
+            self.assertEqual(waited, [hx.CONNECT_SECONDS])
+
+    def test_no_reachable_address_is_an_error_after_every_address_was_tried(self):
+        """Protects: a real outage being reported. Detects: an address skipped when the
+        families have different counts, or a failed connect returned as a socket.
+        Needs: fake sockets, no network. Breadcrumb: connect_any_family.
+        """
+        with self.assertRaises(TimeoutError):
+            self.connect(self.V6 + self.V4[:2], live=None)
+        self.assertEqual(len(FakeSocket.attempts), 10)
+
+    def test_the_drive_api_call_connects_through_the_family_fallback(self):
+        """Protects: the wiring from DriveStore.api to connect_any_family.
+        Detects: api going back to plain urlopen, which the tests above cannot see.
+        Needs: a synthetic owner-only rclone config; every connect is refused.
+        Breadcrumb: DriveStore.api and DRIVE_OPENER.
+        """
+        config = self.tmp / "rclone.conf"
+        config.write_text(
+            "[migration-drive]\ntype = drive\n"
+            f"root_folder_id = {hx.DRIVE_FOLDER}\n"
+            'token = {"access_token": "synthetic"}\n'
+        )
+        config.chmod(0o600)
+        refused = OSError("refused")
+        with (
+            mock.patch.object(hx, "DRIVE_CONFIG", config),
+            mock.patch.object(hx.time, "sleep"),
+            mock.patch.object(hx.socket, "create_connection", side_effect=refused),
+            mock.patch.object(hx, "connect_any_family", side_effect=refused) as connect,
+            self.assertRaisesRegex(hx.DriveHold, "official_drive_read_failed"),
+        ):
+            object.__new__(hx.DriveStore).api("about")
+        self.assertEqual(
+            [call.args[:2] for call in connect.call_args_list],
+            [(("www.googleapis.com", 443), 45)] * 3,
+        )
 
 
 class DecTests(unittest.TestCase):
