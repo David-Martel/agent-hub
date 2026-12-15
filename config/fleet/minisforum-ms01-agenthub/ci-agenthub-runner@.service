@@ -16,8 +16,9 @@
 # Registration is NOT done here (register.sh). The entrypoint refuses to serve an unregistered runner.
 
 [Unit]
-StartLimitIntervalSec=600
-StartLimitBurst=5
+# No start limit: a transient failure must never leave the runner `failed` until someone repairs it by hand
+# (2026-12-11 it stayed failed 57 hours). RestartSec below is the only brake on a crash loop.
+StartLimitIntervalSec=0
 Description=agent-hub GitHub Actions runner %i (rootless podman, Docker-compatible socket) on minisforum-ms01
 Wants=network-online.target podman.socket
 After=network-online.target podman.socket
@@ -34,7 +35,10 @@ Nice=19
 IOSchedulingClass=idle
 ExecStartPre=/usr/bin/test -S %t/podman/podman.sock
 ExecStartPre=/bin/sh -c 'test "$(df --output=avail -BG %h | tail -n 1 | tr -dc 0-9)" -ge 200'
-ExecStartPre=-/usr/bin/podman rm -f --volumes --ignore minisforum-ms01-%i
+# --depend also removes containers joined to the runner's network namespace. Job service containers (postgres,
+# redis) are started with `--network container:<runner>`; when the runner is killed (exit 137) they outlive it,
+# and without --depend Podman refuses to remove or recreate the runner ("has dependent containers").
+ExecStartPre=-/usr/bin/podman rm -f --depend --volumes --ignore minisforum-ms01-%i
 ExecStartPre=/usr/bin/rm -rf --one-file-system %h/ci-scratch/%i/work
 ExecStartPre=/usr/bin/mkdir -p %h/ci-scratch/%i/work %h/ci-scratch/%i/sccache %h/ci-scratch/%i/uv
 ExecStart=/usr/bin/podman run --rm --pull=never --name minisforum-ms01-%i \

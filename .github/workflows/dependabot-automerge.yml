@@ -29,10 +29,13 @@ jobs:
   decide:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event ==
       'pull_request' && github.event.workflow_run.actor.login == 'dependabot[bot]')
-    runs-on:
-    - self-hosted
-    - Linux
-    - X64
+    # GitHub-hosted on purpose: this job runs on workflow_run with a write token, and the self-hosted runners'
+    # job-started admission hook refuses workflow_run (sentinel-utils ci-runners/dtm-super-nuc/README.md,
+    # "Public-repository admission"). It needs only python3 (stdlib), jq and gh, which the hosted image has.
+    runs-on: ubuntu-latest
+    # A wedged gh call must not hold this PR's concurrency group (cancel-in-progress: false)
+    # for the 360-minute default (gemini review of #282).
+    timeout-minutes: 10
     env:
       DENY_LIST_REGEX: (^|[-_])(torch|cuda|cudnn|cublas|tensorrt|nvidia|nvinfer)([-_]|$)|(^|[-_])ros[-_2]|(^|[-_])rclpy([-_]|$)
       # The vendored Decide policy holds when HELD_DIRECTORY is set (vigil-utils' caller-only directory hold).
@@ -43,8 +46,8 @@ jobs:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
       EXPECTED_WORKFLOWS_JSON: '["CI"]'
       CONDITIONAL_WORKFLOWS_JSON: '{}'
-      REVIEWED_JOB_INVENTORY_JSON: '{"CI":{"path":".github/workflows/ci.yml","source_sha256":"990dc227861ac66fa44e223f2b6721617e1c8cf382930abe580ad231ba082778","required_jobs":["Format Check","Cloud Agentbus (TypeScript)","Lefthook Gates Run","Clippy Lint","Unit Tests","Integration Tests","History Catalog Migration","Release Build (linux-x64)","CLI And HTTP Smoke","Security Audit","Windows Build And Unit Tests","Benchmark Compile","Docker Build (linux-x64)"],"auxiliary_sources":{}}}'
-      REVIEWED_SKIP_JOBS_JSON: '{"CI":[{"path":".github/workflows/ci.yml","source_sha256":"990dc227861ac66fa44e223f2b6721617e1c8cf382930abe580ad231ba082778","job_name":"Windows Native Validation (manual)","if_expression":"github.event_name == ''workflow_dispatch''","event":"pull_request"},{"path":".github/workflows/ci.yml","source_sha256":"990dc227861ac66fa44e223f2b6721617e1c8cf382930abe580ad231ba082778","job_name":"Archive Release Build (dtm-p1gen7)","if_expression":"github.event_name != ''pull_request''","event":"pull_request"}]}'
+      REVIEWED_JOB_INVENTORY_JSON: '{"CI":{"path":".github/workflows/ci.yml","source_sha256":"7cb9b7bac369b576131e3f596e48868a3f19b35e0e304089b8df43488b6668aa","required_jobs":["Format Check","Cloud Agentbus (TypeScript)","Lefthook Gates Run","Clippy Lint","Unit Tests","Integration Tests","History Catalog Migration","Release Build (linux-x64)","CLI And HTTP Smoke","Security Audit","Windows Build And Unit Tests","Benchmark Compile","Docker Build (linux-x64)"],"auxiliary_sources":{}}}'
+      REVIEWED_SKIP_JOBS_JSON: '{"CI":[{"path":".github/workflows/ci.yml","source_sha256":"7cb9b7bac369b576131e3f596e48868a3f19b35e0e304089b8df43488b6668aa","job_name":"Windows Native Validation (manual)","if_expression":"github.event_name == ''workflow_dispatch''","event":"pull_request"},{"path":".github/workflows/ci.yml","source_sha256":"7cb9b7bac369b576131e3f596e48868a3f19b35e0e304089b8df43488b6668aa","job_name":"Archive Release Build (dtm-p1gen7)","if_expression":"github.event_name != ''pull_request''","event":"pull_request"}]}'
     steps:
     - name: Resolve the PR, its exact head SHA and Dependabot metadata
       id: meta

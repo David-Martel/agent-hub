@@ -61,7 +61,7 @@ artifacts against owned Linux-container fixtures.
 | Linux ARM64 | `self-hosted`, `Linux`, `ARM64`, `fleet-build` | none since 2026-11-04 (the Sparks left the fleet); legs opt-in on `AGENT_HUB_ARM64_CAPACITY` | native and Docker builds |
 | Windows x86-64 CI build | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker | Native MSVC build, strict Clippy, ACL and unit tests, and exactly one reusable Windows artifact per run |
 | Windows x86-64 functional smoke | `self-hosted`, `Windows`, `X64`, `agent-hub-native-smoke` | the dedicated native smoke worker | CLI and HTTP tests with same-run binaries and disposable fixtures |
-| Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `local-build` | dtm-p1gen7 | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
+| Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker (`dtm-p1gen7`) | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
 
 The tagged [release publisher](../.github/workflows/release.yml) uses a standard
 GitHub-hosted Ubuntu 24.04 VM for its job-scoped `contents: write` token. The job
@@ -93,7 +93,7 @@ loads its protected runner-root `.env`. Check both MSVC and LLVM from the role
 after an idle restart. A successful interactive lookup does not establish the
 service environment.
 
-Provision sccache 0.19.0 for that account and put its cache and target output
+Provision sccache 0.21.0 for that account and put its cache and target output
 under a private `AGENT_HUB_CI_CACHE_ROOT`. [Native setup](../scripts/ci/setup-rust.ps1)
 requires two real compiler requests, a Rust cache hit and matching artifact
 hashes. Before admitting a LocalService worker, also run a bounded Cargo
@@ -118,7 +118,7 @@ Native Linux runs two actual compiler requests and requires a Rust cache hit,
 identical artifacts, unchanged error counters and the expected daemon version
 and cache directory. The receipt is `native-cache-proof.json` in the target
 directory. Setup never stops, resets or replaces a serving daemon. Native Linux
-uses port 4231 and a separate `native-0.19` cache, retaining the former caches.
+uses port 4232 and a separate `native-0.21` cache, retaining the former caches.
 The same bootstrap adds `$HOME/.local/bin` and `$HOME/.cargo/bin` to `PATH` and
 bootstraps rustup without a default toolchain when a runner cache volume contains
 no usable Cargo shim. It then installs the compiler pinned by
@@ -131,13 +131,13 @@ compiler.
 The GNU cross lane uses `scripts/ci/setup-windows-cross.ps1` instead of the
 permissive native Linux bootstrap. It requires the qualified immutable runner
 image, its source revision and Dockerfile digest to match the running container.
-It uses the pinned upstream Linux sccache 0.19.0 archive, the dedicated port 4228,
+It uses the pinned upstream Linux sccache 0.21.0 archive, the dedicated port 4228,
 and `windows-cache-policy.json`. Two real explicit GNU-target compiler requests
 must produce a Rust cache hit, identical artifact hashes and no new error
 counters. A missing or unhealthy cache fails the job; setup never stops, resets
 or replaces a serving daemon and never falls back to an uncached cross build.
 Each immutable image has its own persistent child under the private
-`~/.cache/agent-hub/windows-gnu0.19` directory. Image upgrades preserve older
+`~/.cache/agent-hub/windows-gnu0.21` directory. Image upgrades preserve older
 children; an existing daemon serving another child causes setup to fail.
 The source/image, compiler, linker and cache receipt is embedded in release
 provenance, together with the actual PE DLL import lists. Native Windows DLL
@@ -155,7 +155,7 @@ fixture network identity. A tag name or the presence of Wine alone does not
 qualify an image. Do not add the label before the receipt is accepted.
 
 The safe L0 is a persistent, runner-local cache at
-`~/.cache/sccache/agent-hub/native-0.19`. ARM64 jobs add a shared Redis endpoint as L1 through `SCCACHE_MULTILEVEL_CHAIN=disk,redis`
+`~/.cache/sccache/agent-hub/native-0.21`. ARM64 jobs add a shared Redis endpoint as L1 through `SCCACHE_MULTILEVEL_CHAIN=disk,redis`
 only when the runner exports `AGENT_HUB_SCCACHE_REDIS_ENDPOINT` (`redis://host:port`); the
 repository holds no default. The setup script probes the endpoint and falls back to disk-only
 caching if it is unset or unreachable. Do **not** share `CARGO_TARGET_DIR` between
@@ -259,7 +259,15 @@ cancelled, while a running main validation is allowed to finish.
 
 Job-level same-repository guards limit fleet validation to trusted event paths.
 The [fork guard tests](../scripts/ci/test_workflow_fork_guard.py) check those
-guards against actual workflow source and unsafe controls. The native Windows
+guards against actual workflow source and unsafe controls. Only a single known
+GitHub-hosted label (`ubuntu-latest`, `windows-2025`, `macos-15` and the like)
+counts as hosted; custom labels, runner groups, expressions and reusable-workflow
+jobs count as self-hosted, so an unrecognised shape fails closed. The tests also
+refuse any `workflow_run` job on such a runner. Such a job runs with this
+repository's write token, and the fleet runners' job-started admission hook
+refuses `workflow_run`, so it would never run there anyway. That is why
+[`dependabot-automerge.yml`](../.github/workflows/dependabot-automerge.yml)
+runs on `ubuntu-latest`; it needs only python3, jq and gh. The native Windows
 build job has read-only repository access and removes checkout credentials after
 fetch. Worker accounts need isolation from developer, live-bus, cloud-token and
 signing credentials. Verify runner access and GitHub approval settings before

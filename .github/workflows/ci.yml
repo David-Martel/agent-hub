@@ -520,7 +520,7 @@ jobs:
     # PowerShell behaviour, and the native executables against owned fixtures. It runs only
     # on a manual dispatch and is not part of the required PR contexts.
     if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Windows, X64, local-build]
+    runs-on: [self-hosted, Windows, X64, agent-hub-windows-build]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

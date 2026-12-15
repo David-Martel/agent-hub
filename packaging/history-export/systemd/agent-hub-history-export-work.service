@@ -6,10 +6,13 @@ OnFailure=agent-hub-history-export-notify@%n.service
 
 [Service]
 Type=oneshot
-# Same helper and gates as agent-hub-history-export.service; the one difference is
-# --config, which rebinds every endpoint and path and requires the promoted hub
-# identity, cutover watermark and PostgreSQL/Redis generation. `current` is the
-# symlink install.sh --profile work points at the reviewed revision directory.
+# The only shipped export unit; the original no-config unit is retired and --drive
+# now refuses to run without --config, which rebinds every endpoint and path and
+# requires the promoted hub identity, cutover watermark and PostgreSQL/Redis
+# generation. `current` is the symlink install.sh --profile work points at the
+# reviewed revision directory. env.bash gives the unit the same PATH as an
+# interactive shell (uv, agent-bus, psql); flock -n refuses an overlapping run, and
+# mkdir -p makes its lock directory exist on a fresh install.
 # Warm the uv cache online first. The main run stays --offline (no package fetch during the export), but a cache
 # prune evicts the redis wheel and the offline resolve then fails (2026-11-21 00:16 and 03:46). A warm-up failure
 # (no network) is ignored: the offline run still works whenever the cache is warm.
