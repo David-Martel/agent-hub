@@ -109,6 +109,14 @@ and verifies the exact repository build label, locked workspace resolution and
 strict warning flags. It rejects substitutions for the legacy hosted runner and
 the separate native smoke worker before any workspace build starts.
 
+The Windows build also runs the [presence hook contract](../scripts/test-agent-bus-presence-hook.ps1)
+with a fake CLI. Even a new step changes the workflow's SHA-256. After reviewing the
+job inventory and skip predicates, update the exact source hashes in the
+[admission workflow](../.github/workflows/dependabot-automerge.yml) and its
+[independent fixtures](../scripts/ci/test_dependabot_admission.py). Run those
+fixtures and the [Windows release controls](../scripts/ci/test_release_windows_artifact.py)
+to verify that the reviewed workflow passes and an unreviewed edit fails.
+
 ## sccache policy
 
 Native Linux runners must have `sccache` installed and reachable from `PATH`.

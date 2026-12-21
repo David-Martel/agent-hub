@@ -11111,6 +11111,32 @@
       "needs": "PowerShell 7 and a writable temporary directory. Uses only a synthetic CLI and a temporary installation directory.",
       "breadcrumb": "scripts/bootstrap.ps1",
       "coverage": "The original installer consumed a pre-existing .new file. A unique temporary file and atomic replacement preserved it."
+    },
+    {
+      "selector": "scripts/ci/test_dependabot_admission.py::AdmissionTests.test_trusted_policy_inventory_matches_independent_producer_oracle",
+      "reviewer": "codex-gen9-reclaim",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-21",
+      "commit_reviewed": "ac2a3b0066833e3dba53064f135f960e73e27e02",
+      "reviewed_tree": "c1d0b17c5121a715d60e4a980bd306cb7150fbe6",
+      "scope": "Full-file binding of the shared independent producer and skip hashes. Only three literal hashes changed in each file. No job predicate or assertion changed.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "scripts/ci/test_dependabot_admission.py",
+        "first_line": 1,
+        "last_line": 597,
+        "sha256": "d88bd0f3c39ad3e65a55ca37737bda6284e79f072af9e5f006f3f960454975ab"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/dependabot-automerge.yml",
+        "sha256": "8e967e0e0c3878a369b5e3b2525770db03da3d35fe2488785f9e1bfbd80c677c"
+      },
+      "protections": "Only the reviewed CI workflow qualifies for admission.",
+      "detects": "Drift in workflow bytes, required jobs or allowed skips.",
+      "needs": "Checked-out workflow and synthetic API fixtures.",
+      "breadcrumb": ".github/workflows/ci.yml at SHA-256 46c5323826fbdf76306a1fe374b2676e53a8de33ded9bcaa919c3882860e935e",
+      "coverage": "Six admission failures and fourteen Windows release failures or errors before rebinding. All 55 admission and 49 active release tests passed after rebinding."
     }
   ],
   "historical_reviews": [
