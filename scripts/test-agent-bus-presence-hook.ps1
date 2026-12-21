@@ -17,6 +17,8 @@
 #   4. an explicit, non-generic id is used verbatim (positive control for case 1's
 #      derived id: the derivation really applies only to generic ids);
 #   5. no session in the event: CLAUDE_SESSION_ID is used.
+#   6. redirected home: preserve an unset AGENT_BUS_CONFIG so settings.rs can
+#      prefer the sandbox. The healthy case checks an explicit synthetic path.
 # Every case asserts exit 0 and empty stdout.
 # Install cases load Install-AgentBusPresenceHook from scripts/bootstrap.ps1 (its
 # top-level code is not run): installed, then unchanged, then updated after drift.
@@ -32,7 +34,7 @@ function Assert-True([bool]$Condition, [string]$Message) { if (-not $Condition) 
 $work = Join-Path ([IO.Path]::GetTempPath()) ('agent-bus-presence-hook-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null
 $saved = @{}
-foreach ($name in 'AGENT_BUS_BIN', 'AGENT_BUS_CONFIG', 'AGENT_BUS_AGENT_ID', 'AGENT_BUS_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', 'FAKE_BUS_LOG', 'FAKE_BUS_HEALTH') {
+foreach ($name in 'AGENT_BUS_BIN', 'AGENT_BUS_CONFIG', 'AGENT_BUS_AGENT_ID', 'AGENT_BUS_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', 'FAKE_BUS_LOG', 'FAKE_BUS_HEALTH', 'FAKE_EXPECTED_CONFIG') {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name)
     [Environment]::SetEnvironmentVariable($name, $null)
 }
@@ -40,10 +42,22 @@ try {
     # Fake agent-bus: appends its argv to FAKE_BUS_LOG; `health` prints {"ok":<FAKE_BUS_HEALTH>}.
     if ($IsWindows) {
         $fakeBus = Join-Path $work 'agent-bus.cmd'
-        [IO.File]::WriteAllText($fakeBus, "@echo off`r`necho %*>>`"%FAKE_BUS_LOG%`"`r`nif `"%1`"==`"health`" echo {`"ok`":%FAKE_BUS_HEALTH%}`r`nexit /b 0`r`n")
+        [IO.File]::WriteAllText($fakeBus, @'
+@echo off
+if not "%AGENT_BUS_CONFIG%"=="%FAKE_EXPECTED_CONFIG%" echo config-mismatch>>"%FAKE_BUS_LOG%"
+echo %*>>"%FAKE_BUS_LOG%"
+if "%1"=="health" echo {"ok":%FAKE_BUS_HEALTH%}
+exit /b 0
+'@)
     } else {
         $fakeBus = Join-Path $work 'agent-bus'
-        [IO.File]::WriteAllText($fakeBus, "#!/bin/sh`necho `"`$*`" >> `"`$FAKE_BUS_LOG`"`nif [ `"`$1`" = health ]; then echo `"{\`"ok\`":`$FAKE_BUS_HEALTH}`"; fi`nexit 0`n")
+        [IO.File]::WriteAllText($fakeBus, (@'
+#!/bin/sh
+if [ "$AGENT_BUS_CONFIG" != "$FAKE_EXPECTED_CONFIG" ]; then echo config-mismatch >> "$FAKE_BUS_LOG"; fi
+echo "$*" >> "$FAKE_BUS_LOG"
+if [ "$1" = health ]; then echo "{\"ok\":$FAKE_BUS_HEALTH}"; fi
+exit 0
+'@).ReplaceLineEndings("`n"))
         & chmod +x $fakeBus
     }
     $config = Join-Path $work 'config.json'
@@ -58,12 +72,17 @@ try {
         $log = Join-Path $work "$Name.log"
         $env:FAKE_BUS_LOG = $log
         $env:AGENT_BUS_CONFIG = $config
-        foreach ($key in $Env.Keys) { [Environment]::SetEnvironmentVariable($key, $Env[$key]) }
+        $previous = @{}
+        foreach ($key in $Env.Keys) {
+            $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+            [Environment]::SetEnvironmentVariable($key, $Env[$key])
+        }
+        $env:FAKE_EXPECTED_CONFIG = $env:AGENT_BUS_CONFIG
         try {
             $stdout = @($Event | & $pwshPath -NoLogo -NoProfile -File $hook @HookArgs 2>$null)
             $code = $LASTEXITCODE
         } finally {
-            foreach ($key in $Env.Keys) { [Environment]::SetEnvironmentVariable($key, $null) }
+            foreach ($key in $Env.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }
         }
         Assert-True ($code -eq 0) "${Name}: hook exited $code"
         Assert-True ($stdout.Count -eq 0) "${Name}: hook wrote stdout: $($stdout -join ' ')"
@@ -99,6 +118,23 @@ try {
     Assert-True ($calls.Count -eq 2 -and $calls[1] -like "presence --agent claude-$hostId-s$(Get-SessionHash 'env-sess') --session-id env-sess *") "env-session: presence call was '$($calls -join ' | ')'"
     Write-Output '[ok] session id falls back to CLAUDE_SESSION_ID'
 
+    # 6. The CLI resolves config precedence in crates/agent-bus-core/src/settings.rs.
+    # A fake CLI detects overrides on either call without logging any config path.
+    $calls = @(Invoke-Hook 'redirected' '{"session_id":"sess-6"}' @('codex') @{
+        AGENT_BUS_BIN = $fakeBus; FAKE_BUS_HEALTH = 'true'; USERPROFILE = $work; AGENT_BUS_CONFIG = $null
+    })
+    Assert-True ($calls.Count -eq 2 -and $calls[0] -eq 'health --encoding json' -and
+        $calls[1] -like 'presence --agent codex-* --session-id sess-6 *') "redirected: unexpected calls $($calls -join ' | ')"
+    # A host with no registered config must also catch reintroducing a profile override.
+    $hookAst = [scriptblock]::Create([IO.File]::ReadAllText($hook)).Ast
+    $override = $hookAst.Find({
+        param($n)
+        $n -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left.Extent.Text -eq '$env:AGENT_BUS_CONFIG'
+    }, $true)
+    Assert-True ($null -eq $override) 'the hook must not assign AGENT_BUS_CONFIG'
+    Write-Output '[ok] explicit and unset config selection stay with the CLI'
+
     # Install step from bootstrap.ps1.
     $tokens = $null; $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'bootstrap.ps1'), [ref]$tokens, [ref]$errors)
@@ -113,7 +149,8 @@ try {
     }, $false)
     Assert-True ($installCalls.Count -eq 1) 'bootstrap must actually invoke the installer'
     . ([scriptblock]::Create($fn.Extent.Text))
-    $dest = Join-Path $work 'home/.local/bin'
+    # Use a visible fixture directory on Unix so protected-file cleanup remains strict.
+    $dest = Join-Path $work 'home/local/bin'
     $installed = Join-Path $dest 'agent-bus-presence-hook.ps1'
     Assert-True ((Install-AgentBusPresenceHook -Source $hook -DestinationDir $dest) -eq 'installed') 'first install must report installed'
     Assert-True ((Get-FileHash $installed).Hash -eq (Get-FileHash $hook).Hash) 'installed hook differs from the source'

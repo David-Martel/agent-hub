@@ -11061,30 +11061,30 @@
       "breaking_behavior": "Accepts the repository build label and rejects the old hosted selector. The strict Clippy command stays identical."
     },
     {
-      "selector": "scripts/test-agent-bus-presence-hook.ps1::[healthy, unhealthy, missing, explicit, env-session]",
+      "selector": "scripts/test-agent-bus-presence-hook.ps1::[healthy, unhealthy, missing, explicit, env-session, redirected]",
       "reviewer": "codex-gen9-reclaim",
       "reviewer_type": "independent_agent",
       "reviewer_authored_test_or_fix": false,
       "date": "2026-12-21",
-      "commit_reviewed": "f7a45cb68650fd426b117ac5e40b16682f302afc",
-      "reviewed_tree": "4736b1575abed394c2d6f326fa85a8f7b051e2cc",
-      "scope": "Precommit source tree on the named base, before register update. Cases grouped by full contract file hash for healthy, unhealthy, missing, explicit, env-session.",
+      "commit_reviewed": "905ccedab9824531edde8d157c0f7315177dbcd0",
+      "reviewed_tree": "08310228a99edd2d4dcf0d3d33505daa0e465827",
+      "scope": "Precommit source tree on the named base, before register update. Cases grouped by full contract file hash for healthy, unhealthy, missing, explicit, env-session, redirected.",
       "disposition": "keep",
       "selector_source": {
         "path": "scripts/test-agent-bus-presence-hook.ps1",
         "first_line": 1,
-        "last_line": 140,
-        "sha256": "a35eb3fab72a1178acf47632b90f4fc21e4c106bd4b4eecc0e86a700104e44e8"
+        "last_line": 177,
+        "sha256": "a33d327625098757cc0fabbee5eb454be6d3057981a1766a8d9c0d7af7a91fbf"
       },
       "code_under_test": {
         "path": "scripts/agent-bus-presence-hook.ps1",
-        "sha256": "ecaa94707a8a1006f904907b6bb6443672870c2b3947f8b70b2b26627976953c"
+        "sha256": "b57be8cb3892ea073e7f50b1a43618dc5db6a52419a17ab5489a6b59451bc838"
       },
       "protections": "Ensure missing or unhealthy backends cannot interrupt startup, and distinguish concurrent generic sessions without changing an explicit ID.",
-      "detects": "Checks child argv against a fake executable, including health-first ordering, agent ID and session fallback. All five cases require silent stdout and a zero exit code.",
+      "detects": "Checks child argv against a fake executable, including health-first ordering, agent ID and session fallback. Checks explicit and unset config propagation. All six cases require silent stdout and a zero exit code.",
       "needs": "PowerShell 7 and a writable temporary directory. Uses only a synthetic CLI and a temporary installation directory.",
       "breadcrumb": "scripts/agent-bus-presence-hook.ps1",
-      "coverage": "Without the hook the healthy case returned 64. The restored hook passed all five cases."
+      "coverage": "Without the hook the healthy case returned 64. Before the fix, the redirected case detected a config override on both calls. All six cases passed on Windows and Linux after delegating config selection to the CLI."
     },
     {
       "selector": "scripts/test-agent-bus-presence-hook.ps1::[installed, unchanged, updated, sibling preserved]",
@@ -11092,15 +11092,15 @@
       "reviewer_type": "independent_agent",
       "reviewer_authored_test_or_fix": false,
       "date": "2026-12-21",
-      "commit_reviewed": "f7a45cb68650fd426b117ac5e40b16682f302afc",
-      "reviewed_tree": "4736b1575abed394c2d6f326fa85a8f7b051e2cc",
+      "commit_reviewed": "905ccedab9824531edde8d157c0f7315177dbcd0",
+      "reviewed_tree": "08310228a99edd2d4dcf0d3d33505daa0e465827",
       "scope": "Precommit source tree on the named base, before register update. Cases grouped by full contract file hash for installed, unchanged, updated, sibling preserved.",
       "disposition": "keep",
       "selector_source": {
         "path": "scripts/test-agent-bus-presence-hook.ps1",
         "first_line": 1,
-        "last_line": 140,
-        "sha256": "a35eb3fab72a1178acf47632b90f4fc21e4c106bd4b4eecc0e86a700104e44e8"
+        "last_line": 177,
+        "sha256": "a33d327625098757cc0fabbee5eb454be6d3057981a1766a8d9c0d7af7a91fbf"
       },
       "code_under_test": {
         "path": "scripts/bootstrap.ps1",
@@ -11110,7 +11110,7 @@
       "detects": "Checks a single installer call in the script, then exercises the function against temporary files. Detects content drift, incorrect status, clobbered siblings and leaked staging files.",
       "needs": "PowerShell 7 and a writable temporary directory. Uses only a synthetic CLI and a temporary installation directory.",
       "breadcrumb": "scripts/bootstrap.ps1",
-      "coverage": "The original installer consumed a pre-existing .new file. A unique temporary file and atomic replacement preserved it."
+      "coverage": "The original installer consumed a pre-existing .new file. A unique temporary file and atomic replacement preserved it. A visible test directory also passed the Linux cleanup guard."
     },
     {
       "selector": "scripts/ci/test_dependabot_admission.py::AdmissionTests.test_trusted_policy_inventory_matches_independent_producer_oracle",

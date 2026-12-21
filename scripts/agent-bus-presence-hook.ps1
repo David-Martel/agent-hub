@@ -50,23 +50,21 @@ if ($baseId -match '^(claude|codex|gemini|unknown|all)$') {
     ).Substring(0, 12).ToLowerInvariant()
     $agentId = '{0}-{1}-s{2}' -f $baseId.ToLowerInvariant(), $hostId, $sessionHash
 }
-# Sandboxed launchers (Claude Code agent homes) point USERPROFILE at a private home,
-# which hides the CLI and the routing config. Resolve the account's real profile from
-# the registry and use it only to fill values the caller did not set.
-$userProfile = $env:USERPROFILE
-try {
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
-    $registered = (Get-ItemProperty -LiteralPath $profileKey -ErrorAction Stop).ProfileImagePath
-    if ($registered) { $userProfile = $registered }
+# A redirected home may hide the executable. Use the registered profile only
+# to locate it. The CLI owns sandbox precedence in resolve_default_config_path.
+$busBin = $env:AGENT_BUS_BIN
+if (-not $busBin) {
+    $userProfile = $env:USERPROFILE
+    try {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+        $registered = (Get-ItemProperty -LiteralPath $profileKey -ErrorAction Stop).ProfileImagePath
+        if ($registered) { $userProfile = $registered }
+    }
+    catch { Write-Verbose 'agent-bus presence hook: registered profile unavailable' }
+    if (-not $userProfile) { Complete-Hook 'profile unavailable' }
+    $busBin = Join-Path $userProfile 'bin/agent-bus.exe'
 }
-catch { Write-Verbose 'agent-bus presence hook: registered profile unavailable' }
-if (-not $env:AGENT_BUS_CONFIG) {
-    $busConfig = Join-Path $userProfile '.config/agent-bus/config.json'
-    if (Test-Path -LiteralPath $busConfig -PathType Leaf) { $env:AGENT_BUS_CONFIG = $busConfig }
-}
-$busBin = if ($env:AGENT_BUS_BIN) { $env:AGENT_BUS_BIN }
-          else { Join-Path $userProfile 'bin/agent-bus.exe' }
 if (-not (Test-Path -LiteralPath $busBin -PathType Leaf)) {
     Complete-Hook 'binary unavailable'
 }
