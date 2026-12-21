@@ -8,6 +8,8 @@
     4. Creates config at ~/.config/agent-bus/config.json
     5. Installs Windows service via nssm
     6. Validates health endpoint
+    Step 3 also installs the SessionStart presence hook to
+    ~/.local/bin/agent-bus-presence-hook.ps1, the path agent settings call.
 .PARAMETER SkipBuild
     Use pre-built binary from T:\RustCache instead of building from source.
 .PARAMETER RedisPort
@@ -35,6 +37,42 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# ---------------------------------------------------------------------------
+# Install the SessionStart presence hook (scripts/agent-bus-presence-hook.ps1)
+# to <DestinationDir>/agent-bus-presence-hook.ps1. dtm-claude and dtm-codex
+# settings call it at ~/.local/bin; before this step every host copied it by
+# hand. Writes through a sibling temp file and a rename, and leaves an
+# identical copy untouched. Returns installed, updated or unchanged.
+# Tests: scripts/test-agent-bus-presence-hook.ps1
+# ---------------------------------------------------------------------------
+function Install-AgentBusPresenceHook {
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$DestinationDir
+    )
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw "Presence hook source missing: $Source" }
+    $destination = Join-Path $DestinationDir 'agent-bus-presence-hook.ps1'
+    $existed = Test-Path -LiteralPath $destination -PathType Leaf
+    if ($existed -and (Get-FileHash -LiteralPath $destination).Hash -eq (Get-FileHash -LiteralPath $Source).Hash) {
+        return 'unchanged'
+    }
+    New-Item -ItemType Directory -Force -Path $DestinationDir | Out-Null
+    $staged = "$destination.$([guid]::NewGuid().ToString('N')).new"
+    [IO.File]::Copy($Source, $staged, $false)
+    try {
+        if ($existed) {
+            # PowerShell coerces $null to an empty backup path for a string argument.
+            [IO.File]::Replace($staged, $destination, [NullString]::Value)
+        } else {
+            [IO.File]::Move($staged, $destination)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
+    }
+    if ($existed) { return 'updated' } else { return 'installed' }
+}
+
 $repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $commonBuildScript = Join-Path $repoRoot "scripts\rust-build-common.ps1"
 
@@ -65,6 +103,7 @@ if ($DryRun) {
     Write-Host "      $binDir\agent-bus.exe"
     Write-Host "      $binDir\agent-bus-http.exe"
     Write-Host "      $binDir\agent-bus-mcp.exe"
+    Write-Host "  - Install presence hook: $(Join-Path (Join-Path $env:USERPROFILE '.local\bin') 'agent-bus-presence-hook.ps1')"
     Write-Host "  - Create config if absent: $configPath"
     Write-Host "      redis_url    = redis://127.0.0.1:$RedisPort/0"
     Write-Host "      database_url = postgresql://postgres@127.0.0.1:$PgPort/redis_backend"
@@ -197,6 +236,11 @@ try {
     catch {
         Write-Host "  [WARN] Could not replace $binDir\agent-bus-mcp.exe (likely in use). Keeping the existing MCP binary." -ForegroundColor Yellow
     }
+
+    $presenceHookDir = Join-Path $env:USERPROFILE '.local\bin'
+    $presenceHookSource = Join-Path (Join-Path $repoRoot 'scripts') 'agent-bus-presence-hook.ps1'
+    $presenceHookResult = Install-AgentBusPresenceHook -Source $presenceHookSource -DestinationDir $presenceHookDir
+    Write-Host "  [OK] Presence hook ${presenceHookResult}: $(Join-Path $presenceHookDir 'agent-bus-presence-hook.ps1')" -ForegroundColor Green
 
     # Ensure ~/bin is in PATH for this session
     if ($env:PATH -notlike "*$binDir*") {

@@ -131,7 +131,19 @@ without hiding network failures.
   use stdio and must not contain inline `Authorization` headers or bearer
   tokens.
 - SessionStart hooks should call the presence hook with a stable id such as
-  `claude`.
+  `claude`. The hook's source is
+  [`scripts/agent-bus-presence-hook.ps1`](../scripts/agent-bus-presence-hook.ps1).
+  [Windows bootstrap](../scripts/bootstrap.ps1) installs it to `~/.local/bin/agent-bus-presence-hook.ps1`,
+  the path dtm-claude and dtm-codex settings call, and replaces a drifted copy.
+  Run the hook with PowerShell 7. The registered Windows profile helps locate
+  the executable. The hook leaves `AGENT_BUS_CONFIG` unchanged so the
+  [CLI settings resolver](../crates/agent-bus-core/src/settings.rs) can prefer a
+  redirected home's existing config and fall back only when it is absent.
+  A missing or unhealthy bus leaves stdout empty
+  and returns success so the session can start. A generic id (`claude`, `codex`,
+  `gemini`) becomes `<id>-<host>-s<sha256(session)[0:12]>`, so sessions cannot
+  overwrite each other's presence. Contract test:
+  [`scripts/test-agent-bus-presence-hook.ps1`](../scripts/test-agent-bus-presence-hook.ps1).
 - Same-machine Redis/PostgreSQL URLs should use `127.0.0.1`, not ambiguous
   `localhost`.
 - Cross-machine HTTP URLs should use Headscale DNS names, not private numeric

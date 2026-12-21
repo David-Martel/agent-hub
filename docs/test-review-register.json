@@ -11059,6 +11059,84 @@
       "breadcrumb": ".github/workflows/ci.yml windows job and its Strict native Windows Clippy step.",
       "coverage": "PR 260 attempt 2 rejected the intended route using the prior hosted-only assertion. The corrected assertion passed the exact workflow and refused six mutations.",
       "breaking_behavior": "Accepts the repository build label and rejects the old hosted selector. The strict Clippy command stays identical."
+    },
+    {
+      "selector": "scripts/test-agent-bus-presence-hook.ps1::[healthy, unhealthy, missing, explicit, env-session, redirected]",
+      "reviewer": "codex-gen9-reclaim",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-21",
+      "commit_reviewed": "905ccedab9824531edde8d157c0f7315177dbcd0",
+      "reviewed_tree": "08310228a99edd2d4dcf0d3d33505daa0e465827",
+      "scope": "Precommit source tree on the named base, before register update. Cases grouped by full contract file hash for healthy, unhealthy, missing, explicit, env-session, redirected.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "scripts/test-agent-bus-presence-hook.ps1",
+        "first_line": 1,
+        "last_line": 177,
+        "sha256": "a33d327625098757cc0fabbee5eb454be6d3057981a1766a8d9c0d7af7a91fbf"
+      },
+      "code_under_test": {
+        "path": "scripts/agent-bus-presence-hook.ps1",
+        "sha256": "b57be8cb3892ea073e7f50b1a43618dc5db6a52419a17ab5489a6b59451bc838"
+      },
+      "protections": "Ensure missing or unhealthy backends cannot interrupt startup, and distinguish concurrent generic sessions without changing an explicit ID.",
+      "detects": "Checks child argv against a fake executable, including health-first ordering, agent ID and session fallback. Checks explicit and unset config propagation. All six cases require silent stdout and a zero exit code.",
+      "needs": "PowerShell 7 and a writable temporary directory. Uses only a synthetic CLI and a temporary installation directory.",
+      "breadcrumb": "scripts/agent-bus-presence-hook.ps1",
+      "coverage": "Without the hook the healthy case returned 64. Before the fix, the redirected case detected a config override on both calls. All six cases passed on Windows and Linux after delegating config selection to the CLI."
+    },
+    {
+      "selector": "scripts/test-agent-bus-presence-hook.ps1::[installed, unchanged, updated, sibling preserved]",
+      "reviewer": "codex-gen9-reclaim",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-21",
+      "commit_reviewed": "905ccedab9824531edde8d157c0f7315177dbcd0",
+      "reviewed_tree": "08310228a99edd2d4dcf0d3d33505daa0e465827",
+      "scope": "Precommit source tree on the named base, before register update. Cases grouped by full contract file hash for installed, unchanged, updated, sibling preserved.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "scripts/test-agent-bus-presence-hook.ps1",
+        "first_line": 1,
+        "last_line": 177,
+        "sha256": "a33d327625098757cc0fabbee5eb454be6d3057981a1766a8d9c0d7af7a91fbf"
+      },
+      "code_under_test": {
+        "path": "scripts/bootstrap.ps1",
+        "sha256": "cfd218d0c4af5f691241d7f48c0968c69c73f39a1cd8ddf31939b5efd2884c21"
+      },
+      "protections": "Ensure bootstrap calls the installer and restores a drifted hook without disturbing a sibling file.",
+      "detects": "Checks a single installer call in the script, then exercises the function against temporary files. Detects content drift, incorrect status, clobbered siblings and leaked staging files.",
+      "needs": "PowerShell 7 and a writable temporary directory. Uses only a synthetic CLI and a temporary installation directory.",
+      "breadcrumb": "scripts/bootstrap.ps1",
+      "coverage": "The original installer consumed a pre-existing .new file. A unique temporary file and atomic replacement preserved it. A visible test directory also passed the Linux cleanup guard."
+    },
+    {
+      "selector": "scripts/ci/test_dependabot_admission.py::AdmissionTests.test_trusted_policy_inventory_matches_independent_producer_oracle",
+      "reviewer": "codex-gen9-reclaim",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-21",
+      "commit_reviewed": "ac2a3b0066833e3dba53064f135f960e73e27e02",
+      "reviewed_tree": "c1d0b17c5121a715d60e4a980bd306cb7150fbe6",
+      "scope": "Full-file binding of the shared independent producer and skip hashes. Only three literal hashes changed in each file. No job predicate or assertion changed.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "scripts/ci/test_dependabot_admission.py",
+        "first_line": 1,
+        "last_line": 597,
+        "sha256": "d88bd0f3c39ad3e65a55ca37737bda6284e79f072af9e5f006f3f960454975ab"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/dependabot-automerge.yml",
+        "sha256": "8e967e0e0c3878a369b5e3b2525770db03da3d35fe2488785f9e1bfbd80c677c"
+      },
+      "protections": "Only the reviewed CI workflow qualifies for admission.",
+      "detects": "Drift in workflow bytes, required jobs or allowed skips.",
+      "needs": "Checked-out workflow and synthetic API fixtures.",
+      "breadcrumb": ".github/workflows/ci.yml at SHA-256 46c5323826fbdf76306a1fe374b2676e53a8de33ded9bcaa919c3882860e935e",
+      "coverage": "Six admission failures and fourteen Windows release failures or errors before rebinding. All 55 admission and 49 active release tests passed after rebinding."
     }
   ],
   "historical_reviews": [
