@@ -551,12 +551,30 @@ args = []
         $fakeBin = Join-Path $fakeHome "bin"
         $fakeGeminiConfigDir = Join-Path $fakeHome ".gemini\config"
         $fakeCodexDir = Join-Path $fakeHome ".codex"
-        New-Item -ItemType Directory -Path $fakeBin, $fakeGeminiConfigDir, $fakeCodexDir -Force | Out-Null
+        $fakeClientConfigDir = Join-Path $fakeHome ".config\agent-bus"
+        New-Item -ItemType Directory -Path $fakeBin, $fakeGeminiConfigDir, $fakeCodexDir, $fakeClientConfigDir -Force | Out-Null
+
+        # Stage isolated binaries in $fakeBin and prepend $fakeBin to PATH so validation
+        # never depends on host-installed agent-bus binaries or host ~/.config/agent-bus.
+        $exeExt = if ($IsWindows) { ".exe" } else { "" }
+        $fakeCliBin = Join-Path $fakeBin "agent-bus$exeExt"
+        $fakeMcpBin = Join-Path $fakeBin "agent-bus-mcp$exeExt"
+        $fakeHttpBin = Join-Path $fakeBin "agent-bus-http$exeExt"
+        Copy-Item -LiteralPath $CliPath -Destination $fakeCliBin -Force
+        Copy-Item -LiteralPath $McpBinaryPath -Destination $fakeMcpBin -Force
+        Copy-Item -LiteralPath $McpBinaryPath -Destination $fakeHttpBin -Force
+
+        $fakeClientConfig = Join-Path $fakeClientConfigDir "config.json"
+        @{
+            server_urls = @(
+                @{ url = "http://localhost:8400"; role = "authoritative" }
+            )
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $fakeClientConfig -Encoding utf8
 
         $fakeCodexToml = Join-Path $fakeCodexDir "config.toml"
         @"
 [mcp_servers.agent-bus]
-command = "$(ConvertTo-TomlBasicString -Value $McpBinaryPath)"
+command = "$(ConvertTo-TomlBasicString -Value $fakeMcpBin)"
 args = []
 
 [mcp_servers.agent-bus.env]
@@ -564,13 +582,14 @@ AGENT_BUS_STARTUP_ENABLED = "false"
 RUST_LOG = "error"
 "@ | Set-Content -LiteralPath $fakeCodexToml -Encoding utf8
 
-        $missingHashBin = Join-Path $fakeBin "agent-bus-mcp-d2d57ef.exe"
+        $missingHashBin = Join-Path $fakeBin "agent-bus-mcp-d2d57ef$exeExt"
         $fakeAgConfig = Join-Path $fakeGeminiConfigDir "mcp_config.json"
         @{
             mcpServers = @{
                 "agent-bus" = @{
                     command = $missingHashBin
                     env = @{
+                        AGENT_BUS_CONFIG = $fakeClientConfig
                         AGENT_BUS_STARTUP_ENABLED = "false"
                         RUST_LOG = "error"
                     }
@@ -578,58 +597,77 @@ RUST_LOG = "error"
             }
         } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fakeAgConfig -Encoding utf8
 
-        $staleAgRejected = $false
+        $savedPath = $env:PATH
         try {
+            $env:PATH = "$fakeBin$([IO.Path]::PathSeparator)$savedPath"
+
+            $staleAgRejected = $false
+            $staleAgLines = New-Object System.Collections.Generic.List[string]
+            try {
+                & (Join-Path $PSScriptRoot "validate-agent-client-configs.ps1") `
+                    -HomeDir $fakeHome `
+                    -CodexConfigPath $fakeCodexToml `
+                    -SkipMcpSmoke | Out-String -Width 4096 -Stream | ForEach-Object { $staleAgLines.Add($_) }
+            }
+            catch {
+                $staleAgRejected = $true
+                $staleAgLines.Add($_.Exception.Message)
+            }
+            $staleAgOutput = $staleAgLines -join "`n"
+            if (-not $staleAgRejected) {
+                throw "Validator accepted Antigravity mcp_config.json with a missing agent-bus-mcp executable."
+            }
+            if ($staleAgOutput -notmatch 'antigravity-config:command-exists\s+fail') {
+                throw "Validator rejected stale Antigravity fixture for an unexpected reason: $staleAgOutput"
+            }
+
+            & $fixtureInstaller `
+                -Claude:$false `
+                -Codex:$false `
+                -Gemini:$false `
+                -Antigravity:$true `
+                -AntigravityConfigPath $fakeAgConfig `
+                -ClientConfigPath $fakeClientConfig `
+                -CodexConfigPath $fakeCodexToml `
+                -CommandPath $fakeMcpBin `
+                -NoBackup
+
+            $repairedAg = Get-Content -LiteralPath $fakeAgConfig -Raw | ConvertFrom-Json
+            if ($repairedAg.mcpServers."agent-bus".command -ne $fakeMcpBin) {
+                throw "Installer did not repoint Antigravity mcp_config.json to $fakeMcpBin."
+            }
+            if ($repairedAg.mcpServers."agent-bus".env.AGENT_BUS_CONFIG -ne $fakeClientConfig) {
+                throw "Installer did not use isolated ClientConfigPath $fakeClientConfig."
+            }
+
+            # Re-validating the isolated fake home must now succeed (0 failures).
             $null = (& (Join-Path $PSScriptRoot "validate-agent-client-configs.ps1") `
                 -HomeDir $fakeHome `
                 -CodexConfigPath $fakeCodexToml `
                 -SkipMcpSmoke | Out-String)
-        }
-        catch {
-            $staleAgRejected = $true
-        }
-        if (-not $staleAgRejected) {
-            throw "Validator accepted Antigravity mcp_config.json with a missing agent-bus-mcp executable."
-        }
 
-        & $fixtureInstaller `
-            -Claude:$false `
-            -Codex:$false `
-            -Gemini:$false `
-            -Antigravity:$true `
-            -AntigravityConfigPath $fakeAgConfig `
-            -CodexConfigPath $fakeCodexToml `
-            -CommandPath $McpBinaryPath `
-            -NoBackup
-
-        $repairedAg = Get-Content -LiteralPath $fakeAgConfig -Raw | ConvertFrom-Json
-        if ($repairedAg.mcpServers."agent-bus".command -ne $McpBinaryPath) {
-            throw "Installer did not repoint Antigravity mcp_config.json to $McpBinaryPath."
+            # First-time installation to a nonexistent -AntigravityConfigPath must create parent dirs and valid JSON.
+            $freshAgConfig = Join-Path $fixtureRoot "fresh-antigravity\.gemini\config\mcp_config.json"
+            & $fixtureInstaller `
+                -Claude:$false `
+                -Codex:$false `
+                -Gemini:$false `
+                -Antigravity:$true `
+                -AntigravityConfigPath $freshAgConfig `
+                -ClientConfigPath $fakeClientConfig `
+                -CodexConfigPath $fakeCodexToml `
+                -CommandPath $fakeMcpBin `
+                -NoBackup
+            if (-not (Test-Path -LiteralPath $freshAgConfig -PathType Leaf)) {
+                throw "Installer did not create a new Antigravity config at $freshAgConfig."
+            }
+            $freshAg = Get-Content -LiteralPath $freshAgConfig -Raw | ConvertFrom-Json
+            if ($freshAg.mcpServers."agent-bus".command -ne $fakeMcpBin) {
+                throw "Fresh Antigravity config did not record expected command $fakeMcpBin."
+            }
         }
-
-        # Re-validating the fake home should now succeed (no failures).
-        $null = (& (Join-Path $PSScriptRoot "validate-agent-client-configs.ps1") `
-            -HomeDir $fakeHome `
-            -CodexConfigPath $fakeCodexToml `
-            -SkipMcpSmoke | Out-String)
-
-        # First-time installation to a nonexistent -AntigravityConfigPath must create parent dirs and valid JSON.
-        $freshAgConfig = Join-Path $fixtureRoot "fresh-antigravity\.gemini\config\mcp_config.json"
-        & $fixtureInstaller `
-            -Claude:$false `
-            -Codex:$false `
-            -Gemini:$false `
-            -Antigravity:$true `
-            -AntigravityConfigPath $freshAgConfig `
-            -CodexConfigPath $fakeCodexToml `
-            -CommandPath $McpBinaryPath `
-            -NoBackup
-        if (-not (Test-Path -LiteralPath $freshAgConfig -PathType Leaf)) {
-            throw "Installer did not create a new Antigravity config at $freshAgConfig."
-        }
-        $freshAg = Get-Content -LiteralPath $freshAgConfig -Raw | ConvertFrom-Json
-        if ($freshAg.mcpServers."agent-bus".command -ne $McpBinaryPath) {
-            throw "Fresh Antigravity config did not record expected command $McpBinaryPath."
+        finally {
+            $env:PATH = $savedPath
         }
     }
 

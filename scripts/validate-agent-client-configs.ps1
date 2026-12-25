@@ -607,8 +607,14 @@ function Test-AgentBusInstallShadowing {
     $homeBinDir = Join-Path $HomeDir "bin"
     $localBinDir = Join-Path $HomeDir ".local/bin"
     $installDirs = @($homeBinDir, $localBinDir)
-    $pathEntries = @($env:PATH -split [IO.Path]::PathSeparator | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object {
-        try { [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($_.Trim())).TrimEnd('\', '/') } catch { $_.Trim().TrimEnd('\', '/') }
+    $pathEntries = @($env:PATH -split [IO.Path]::PathSeparator | ForEach-Object {
+        $rawEntry = $_.Trim()
+        if ([string]::IsNullOrWhiteSpace($rawEntry)) { return }
+        try {
+            [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($rawEntry)).TrimEnd('\', '/')
+        } catch {
+            $rawEntry.TrimEnd('\', '/')
+        }
     })
     $cmp = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
 
