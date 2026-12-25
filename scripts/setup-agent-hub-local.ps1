@@ -130,6 +130,7 @@ try {
     }
 
     New-Item -ItemType Directory -Path $homeBin -Force | Out-Null
+    $null = Confirm-AgentBusInstallDirOnPath -InstallDir $homeBin
     $healthBinary = $repoCliBinary
     try {
         Copy-Item -Path $repoCliBinary -Destination $installedBinary -Force

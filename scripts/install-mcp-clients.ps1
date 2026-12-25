@@ -2,9 +2,13 @@ param(
     [switch]$Claude = $true,
     [switch]$Codex = $true,
     [switch]$Gemini = $true,
-    [string]$ClaudeConfigPath = (Join-Path (Join-Path $HOME ".claude") "mcp.json"),
+    [switch]$Antigravity = $true,
+    [string]$ClaudeConfigPath = (Join-Path $HOME ".claude.json"),
     [string]$CodexConfigPath = (Join-Path (Join-Path $HOME ".codex") "config.toml"),
     [string]$GeminiConfigPath = (Join-Path (Join-Path $HOME ".gemini") "settings.json"),
+    [string]$AntigravityConfigPath = (Join-Path (Join-Path (Join-Path $HOME ".gemini") "config") "mcp_config.json"),
+    [string]$ClientConfigPath = (Join-Path (Join-Path (Join-Path $HOME ".config") "agent-bus") "config.json"),
+    [switch]$UseClientConfig,
     [string]$RedisUrl = "redis://localhost:6380/0",
     [string]$DatabaseUrl = "postgresql://postgres@localhost:5300/redis_backend",
     [string]$ServerUrl = "http://localhost:8400",
@@ -81,14 +85,74 @@ function Escape-Toml {
 $resolvedCommand = Resolve-AgentBusCommand -Requested $CommandPath
 $command = $resolvedCommand.Command
 $stdioArgs = @($resolvedCommand.Args)
-$sharedEnv = [ordered]@{
-    AGENT_BUS_REDIS_URL       = $RedisUrl
-    AGENT_BUS_DATABASE_URL    = $DatabaseUrl
-    AGENT_BUS_SERVER_HOST     = $ServerHost
-    AGENT_BUS_SERVER_URL      = $ServerUrl
-    AGENT_BUS_SERVICE_AGENT_ID = "agent-bus"
-    AGENT_BUS_STARTUP_ENABLED = "false"
-    RUST_LOG                  = "error"
+
+$commandResolved = (Test-Path -LiteralPath $command -PathType Leaf) -or
+    [bool](Get-Command $command -CommandType Application -ErrorAction SilentlyContinue)
+if (-not $commandResolved) {
+    throw "Resolved agent-bus MCP command does not exist on disk or PATH: $command"
+}
+
+$explicitLocalUrls = $PSBoundParameters.ContainsKey("RedisUrl") -or
+    $PSBoundParameters.ContainsKey("DatabaseUrl") -or
+    $PSBoundParameters.ContainsKey("ServerUrl")
+$hasRemoteClientConfig = $false
+if (-not $explicitLocalUrls -and (Test-Path -LiteralPath $ClientConfigPath -PathType Leaf)) {
+    try {
+        $parsedClientConfig = Get-Content -LiteralPath $ClientConfigPath -Raw | ConvertFrom-Json
+        if ($parsedClientConfig.server_urls -and @($parsedClientConfig.server_urls).Count -gt 0) {
+            $hasRemoteClientConfig = $true
+        }
+    }
+    catch {
+        # Fall back to explicit local URL environment below.
+    }
+}
+
+if ($UseClientConfig -or $hasRemoteClientConfig) {
+    $sharedEnv = [ordered]@{
+        AGENT_BUS_CONFIG           = $ClientConfigPath
+        AGENT_BUS_SERVICE_AGENT_ID = "agent-bus"
+        AGENT_BUS_STARTUP_ENABLED  = "false"
+        RUST_LOG                   = "error"
+    }
+}
+else {
+    $sharedEnv = [ordered]@{
+        AGENT_BUS_REDIS_URL        = $RedisUrl
+        AGENT_BUS_DATABASE_URL     = $DatabaseUrl
+        AGENT_BUS_SERVER_HOST      = $ServerHost
+        AGENT_BUS_SERVER_URL       = $ServerUrl
+        AGENT_BUS_SERVICE_AGENT_ID = "agent-bus"
+        AGENT_BUS_STARTUP_ENABLED  = "false"
+        RUST_LOG                   = "error"
+    }
+}
+
+$antigravityEnabled = if ($PSBoundParameters.ContainsKey("Antigravity")) {
+    $Antigravity.IsPresent
+}
+elseif ($PSBoundParameters.ContainsKey("Gemini") -and -not $Gemini.IsPresent) {
+    $false
+}
+else {
+    $true
+}
+
+$antigravityTargets = New-Object System.Collections.Generic.List[string]
+if ($antigravityEnabled) {
+    if ($PSBoundParameters.ContainsKey("AntigravityConfigPath") -or (Test-Path -LiteralPath $AntigravityConfigPath -PathType Leaf)) {
+        $antigravityTargets.Add($AntigravityConfigPath)
+    }
+    if (-not $PSBoundParameters.ContainsKey("AntigravityConfigPath")) {
+        foreach ($extraPath in @(
+            (Join-Path (Join-Path (Join-Path $HOME ".gemini") "antigravity") "mcp_config.json"),
+            (Join-Path (Join-Path (Join-Path $HOME ".gemini") "antigravity-cli") "mcp_config.json")
+        )) {
+            if ((Test-Path -LiteralPath $extraPath -PathType Leaf) -and -not $antigravityTargets.Contains($extraPath)) {
+                $antigravityTargets.Add($extraPath)
+            }
+        }
+    }
 }
 
 if ($ValidateOnly) {
@@ -117,6 +181,11 @@ if ($DryRun) {
     }
     if ($Gemini) {
         Write-Host "  - Would update Gemini MCP config: $GeminiConfigPath"
+    }
+    if ($antigravityEnabled -and $antigravityTargets.Count -gt 0) {
+        foreach ($agPath in $antigravityTargets) {
+            Write-Host "  - Would update Antigravity MCP config: $agPath"
+        }
     }
     Write-Host "  No client config files were changed."
     exit 0
@@ -150,31 +219,40 @@ if ($Codex) {
     New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
     Backup-File -Path $CodexConfigPath -Skip:$NoBackup
 
-    $managedBlock = @"
-# BEGIN agent-bus MCP (managed by scripts/install-mcp-clients.ps1)
-[mcp_servers.agent_bus]
-command = "$(Escape-Toml $command)"
-args = [$(($stdioArgs | ForEach-Object { '"' + (Escape-Toml $_) + '"' }) -join ", ")]
-startup_timeout_sec = 10
-tool_timeout_sec = 30
-
-[mcp_servers.agent_bus.env]
-AGENT_BUS_REDIS_URL = "$(Escape-Toml $RedisUrl)"
-AGENT_BUS_DATABASE_URL = "$(Escape-Toml $DatabaseUrl)"
-AGENT_BUS_SERVER_HOST = "$(Escape-Toml $ServerHost)"
-AGENT_BUS_SERVER_URL = "$(Escape-Toml $ServerUrl)"
-AGENT_BUS_SERVICE_AGENT_ID = "agent-bus"
-AGENT_BUS_STARTUP_ENABLED = "false"
-RUST_LOG = "error"
-# END agent-bus MCP (managed by scripts/install-mcp-clients.ps1)
-"@
-
     $content = if (Test-Path $CodexConfigPath) {
         Get-Content $CodexConfigPath -Raw
     }
     else {
         ""
     }
+
+    $codexTableKey = if (
+        ($content -match '(?m)^\s*\[mcp_servers\.agent-bus\]\s*$') -and
+        ($content -notmatch '(?m)^\s*\[mcp_servers\.agent_bus\]\s*$')
+    ) {
+        "agent-bus"
+    }
+    else {
+        "agent_bus"
+    }
+
+    $envLines = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in $sharedEnv.GetEnumerator()) {
+        $envLines.Add("$($entry.Key) = `"$(Escape-Toml ([string]$entry.Value))`"")
+    }
+
+    $managedBlock = @"
+# BEGIN agent-bus MCP (managed by scripts/install-mcp-clients.ps1)
+[mcp_servers.$codexTableKey]
+command = "$(Escape-Toml $command)"
+args = [$(($stdioArgs | ForEach-Object { '"' + (Escape-Toml $_) + '"' }) -join ", ")]
+startup_timeout_sec = 10
+tool_timeout_sec = 30
+
+[mcp_servers.$codexTableKey.env]
+$($envLines -join "`r`n")
+# END agent-bus MCP (managed by scripts/install-mcp-clients.ps1)
+"@
 
     $managedBlockPattern = '(?ms)^# BEGIN agent-bus MCP \(managed by scripts/install-mcp-clients\.ps1\)\r?\n.*?^# END agent-bus MCP \(managed by scripts/install-mcp-clients\.ps1\)\r?\n?'
     if ([regex]::IsMatch($content, $managedBlockPattern)) {
@@ -185,14 +263,15 @@ RUST_LOG = "error"
         # Upgrade legacy unbounded installs without deleting unrelated sections
         # that follow agent-bus. Match only the exact base/env tables; custom
         # tool-approval tables and the rest of config.toml remain intact.
+        $escapedKey = [regex]::Escape($codexTableKey)
         $content = [regex]::Replace(
             $content,
-            '(?ms)^# Shared Redis-backed agent coordination bus\r?\n(?=\[mcp_servers\.agent_bus\])',
+            "(?ms)^# Shared Redis-backed agent coordination bus\r?\n(?=\[mcp_servers\.$escapedKey\])",
             ''
         )
         $content = [regex]::Replace(
             $content,
-            '(?ms)^\[mcp_servers\.agent_bus(?:\.env)?\]\r?\n.*?(?=^[ \t]*\[|\z)',
+            "(?ms)^\[mcp_servers\.$escapedKey(?:\.env)?\]\r?\n.*?(?=^[ \t]*\[|\z)",
             ''
         )
         $content = $content.TrimEnd()
@@ -216,10 +295,10 @@ if ($Gemini) {
     else {
         $json = [ordered]@{}
     }
-    if (-not $json.ContainsKey("mcpServers") -or $null -eq $json.mcpServers) {
-        $json.mcpServers = [ordered]@{}
+    if (-not $json.Contains("mcpServers") -or $null -eq $json["mcpServers"]) {
+        $json["mcpServers"] = [ordered]@{}
     }
-    $json.mcpServers["agent-bus"] = [ordered]@{
+    $json["mcpServers"]["agent-bus"] = [ordered]@{
         command = $command
         args = $stdioArgs
         timeout = 30000
@@ -227,6 +306,33 @@ if ($Gemini) {
     }
     $json | ConvertTo-Json -Depth 100 | Set-Content -Path $GeminiConfigPath -Encoding UTF8
     Write-Host "Updated Gemini MCP config at $GeminiConfigPath"
+}
+
+if ($antigravityEnabled -and $antigravityTargets.Count -gt 0) {
+    foreach ($agPath in $antigravityTargets) {
+        $agDir = Split-Path -Parent $agPath
+        New-Item -ItemType Directory -Path $agDir -Force | Out-Null
+        if (Test-Path -LiteralPath $agPath) {
+            Backup-File -Path $agPath -Skip:$NoBackup
+            $json = (Get-Content -LiteralPath $agPath -Raw) | ConvertFrom-Json -AsHashtable -Depth 100
+        }
+        else {
+            $json = [ordered]@{}
+        }
+        if (-not $json.Contains("mcpServers") -or $null -eq $json["mcpServers"]) {
+            $json["mcpServers"] = [ordered]@{}
+        }
+        $entry = [ordered]@{
+            command = $command
+            env     = $sharedEnv
+        }
+        if ($stdioArgs.Count -gt 0) {
+            $entry["args"] = $stdioArgs
+        }
+        $json["mcpServers"]["agent-bus"] = $entry
+        $json | ConvertTo-Json -Depth 100 | Set-Content -Path $agPath -Encoding UTF8
+        Write-Host "Updated Antigravity MCP config at $agPath"
+    }
 }
 
 $validator = Join-Path $PSScriptRoot "validate-agent-client-configs.ps1"

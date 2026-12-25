@@ -485,3 +485,76 @@ function Find-AgentBusBuiltBinary {
 
     return Find-AgentBusBinary -Candidates $candidates
 }
+
+function Test-AgentBusDirInPathString {
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [AllowEmptyString()][string]$PathValue
+    )
+
+    if ([string]::IsNullOrWhiteSpace($PathValue)) {
+        return $false
+    }
+    $normalizedTarget = [IO.Path]::GetFullPath($Directory).TrimEnd('\', '/')
+    $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    foreach ($entry in ($PathValue -split [IO.Path]::PathSeparator)) {
+        $trimmed = $entry.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+        try {
+            $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+            $normalizedEntry = [IO.Path]::GetFullPath($expanded).TrimEnd('\', '/')
+            if ($normalizedEntry.Equals($normalizedTarget, $comparison)) {
+                return $true
+            }
+        }
+        catch {
+            if ($trimmed.TrimEnd('\', '/').Equals($normalizedTarget, $comparison)) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+function Confirm-AgentBusInstallDirOnPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$InstallDir,
+        [switch]$PersistUserPath
+    )
+
+    $fullDir = [IO.Path]::GetFullPath($InstallDir)
+    if (-not (Test-Path -LiteralPath $fullDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $fullDir -Force | Out-Null
+    }
+
+    $inSessionPath = Test-AgentBusDirInPathString -Directory $fullDir -PathValue $env:PATH
+    if (-not $inSessionPath) {
+        $env:PATH = "$fullDir$([IO.Path]::PathSeparator)$env:PATH"
+        Write-Host "  [INFO] Added $fullDir to current session PATH." -ForegroundColor Gray
+    }
+
+    $inUserPath = $true
+    if ($IsWindows) {
+        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $inUserPath = (Test-AgentBusDirInPathString -Directory $fullDir -PathValue $userPath) -or
+            (Test-AgentBusDirInPathString -Directory $fullDir -PathValue $machinePath)
+        if (-not $inUserPath) {
+            if ($PersistUserPath) {
+                $updatedUserPath = if ([string]::IsNullOrWhiteSpace($userPath)) { $fullDir } else { "$fullDir;$userPath" }
+                [Environment]::SetEnvironmentVariable("Path", $updatedUserPath, "User")
+                $inUserPath = $true
+                Write-Host "  [OK] Persisted $fullDir to User PATH." -ForegroundColor Green
+            }
+            else {
+                Write-Warning "Install directory '$fullDir' is not on your persistent User/Machine PATH; new shells/agents may not resolve installed binaries by name."
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        InstallDir    = $fullDir
+        InSessionPath = $true
+        InUserPath    = $inUserPath
+    }
+}

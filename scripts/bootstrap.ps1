@@ -242,12 +242,9 @@ try {
     $presenceHookResult = Install-AgentBusPresenceHook -Source $presenceHookSource -DestinationDir $presenceHookDir
     Write-Host "  [OK] Presence hook ${presenceHookResult}: $(Join-Path $presenceHookDir 'agent-bus-presence-hook.ps1')" -ForegroundColor Green
 
-    # Ensure ~/bin is in PATH for this session
-    if ($env:PATH -notlike "*$binDir*") {
-        $env:PATH = "$binDir;$env:PATH"
-        Write-Host "  [INFO] Added $binDir to session PATH" -ForegroundColor Gray
-        Write-Host "  [INFO] To persist, add $binDir to your user PATH via System Properties." -ForegroundColor Gray
-    }
+    # Ensure ~/bin and ~/.local/bin are present and verified on session + persistent PATH
+    $null = Confirm-AgentBusInstallDirOnPath -InstallDir $binDir
+    $null = Confirm-AgentBusInstallDirOnPath -InstallDir $presenceHookDir
 
 # ---------------------------------------------------------------------------
 # Step 4: Config

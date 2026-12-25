@@ -364,8 +364,14 @@ function Test-CodexAgentBusToml {
     }
 
     try {
-        $body = Get-TomlSectionBody -Document $raw -Name "mcp_servers.agent_bus"
-        $environmentBody = Get-TomlSectionBody -Document $raw -Name "mcp_servers.agent_bus.env"
+        $underscoreBody = Get-TomlSectionBody -Document $raw -Name "mcp_servers.agent_bus"
+        $hyphenBody = Get-TomlSectionBody -Document $raw -Name "mcp_servers.agent-bus"
+        if ($null -ne $underscoreBody -and $null -ne $hyphenBody) {
+            throw "Both [mcp_servers.agent_bus] and [mcp_servers.agent-bus] sections exist; remove the duplicate."
+        }
+        $sectionKey = if ($null -ne $underscoreBody) { "mcp_servers.agent_bus" } elseif ($null -ne $hyphenBody) { "mcp_servers.agent-bus" } else { $null }
+        $body = if ($null -ne $underscoreBody) { $underscoreBody } else { $hyphenBody }
+        $environmentBody = if ($sectionKey) { Get-TomlSectionBody -Document $raw -Name "$sectionKey.env" } else { $null }
         $environment = Get-TomlStringTable -Body $environmentBody
     }
     catch {
@@ -373,7 +379,7 @@ function Test-CodexAgentBusToml {
         return
     }
     if ($null -eq $body) {
-        Add-CheckResult -Name "codex:agent-bus" -Status "warn" -Detail "agent_bus MCP server entry not found" -Path $Path
+        Add-CheckResult -Name "codex:agent-bus" -Status "warn" -Detail "agent_bus / agent-bus MCP server entry not found" -Path $Path
         return
     }
 
@@ -561,6 +567,12 @@ function Test-AgentBusJsonMcp {
         if ($entryEnv.ContainsKey("AGENT_BUS_AUTH_TOKEN") -and -not [string]::IsNullOrWhiteSpace([string]$entryEnv["AGENT_BUS_AUTH_TOKEN"])) {
             Add-CheckResult -Name "${ClientName}:inline-token-env" -Status "fail" -Detail "Active agent-bus MCP entry embeds AGENT_BUS_AUTH_TOKEN; use process env or ~/.config/agent-bus/config.json instead" -Path $Path
         }
+        if ($entryEnv.ContainsKey("AGENT_BUS_CONFIG") -and -not [string]::IsNullOrWhiteSpace([string]$entryEnv["AGENT_BUS_CONFIG"])) {
+            $cfgPath = [string]$entryEnv["AGENT_BUS_CONFIG"]
+            if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
+                Add-CheckResult -Name "${ClientName}:config-path" -Status "fail" -Detail "Configured AGENT_BUS_CONFIG file not found: $cfgPath" -Path $Path
+            }
+        }
     }
 
     if ($entry.ContainsKey("args")) {
@@ -579,26 +591,69 @@ function Test-AgentBusJsonMcp {
         else {
             Add-CheckResult -Name "${ClientName}:command" -Status "warn" -Detail "Does not use dedicated MCP binary" -Path $Path
         }
+
+        $commandExists = (Test-Path -LiteralPath $command -PathType Leaf) -or
+            [bool](Get-Command $command -CommandType Application -ErrorAction SilentlyContinue)
+        if ($commandExists) {
+            Add-CheckResult -Name "${ClientName}:command-exists" -Status "ok" -Detail "Configured MCP executable exists" -Path $command
+        }
+        else {
+            Add-CheckResult -Name "${ClientName}:command-exists" -Status "fail" -Detail "Configured MCP executable not found: $command" -Path $Path
+        }
     }
 }
 
 function Test-AgentBusInstallShadowing {
-    $installDirs = @(
-        (Join-Path $HomeDir "bin"),
-        (Join-Path $HomeDir ".local/bin")
-    )
+    $homeBinDir = Join-Path $HomeDir "bin"
+    $localBinDir = Join-Path $HomeDir ".local/bin"
+    $installDirs = @($homeBinDir, $localBinDir)
+    $pathEntries = @($env:PATH -split [IO.Path]::PathSeparator | ForEach-Object {
+        $rawEntry = $_.Trim()
+        if ([string]::IsNullOrWhiteSpace($rawEntry)) { return }
+        try {
+            [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($rawEntry)).TrimEnd('\', '/')
+        } catch {
+            $rawEntry.TrimEnd('\', '/')
+        }
+    })
+    $cmp = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
     foreach ($dir in $installDirs) {
+        $foundInDir = $false
         foreach ($name in @("agent-bus.exe", "agent-bus-http.exe", "agent-bus-mcp.exe")) {
             $path = Join-Path $dir $name
             $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
             if (-not $item) {
                 continue
             }
+            $foundInDir = $true
             if ($item.Length -eq 0) {
                 Add-CheckResult -Name "install:zero-byte:$name" -Status "fail" -Detail "Zero-byte agent-bus binary/shim shadows valid installs; delete or replace it" -Path $path
             }
             else {
                 Add-CheckResult -Name "install:file:$name" -Status "ok" -Detail "Installed file size=$($item.Length)" -Path $path
+            }
+        }
+        if ($foundInDir) {
+            $normDir = [IO.Path]::GetFullPath($dir).TrimEnd('\', '/')
+            $onPath = [bool]($pathEntries | Where-Object { $_.Equals($normDir, $cmp) } | Select-Object -First 1)
+            if ($onPath) {
+                Add-CheckResult -Name "install:path:$normDir" -Status "ok" -Detail "Install directory is on PATH" -Path $normDir
+            }
+            else {
+                Add-CheckResult -Name "install:path:$normDir" -Status "fail" -Detail "Install directory containing agent-bus binaries is not on PATH" -Path $normDir
+            }
+        }
+    }
+
+    foreach ($name in @("agent-bus.exe", "agent-bus-http.exe", "agent-bus-mcp.exe")) {
+        $localCopy = Get-Item -LiteralPath (Join-Path $localBinDir $name) -ErrorAction SilentlyContinue
+        $homeCopy = Get-Item -LiteralPath (Join-Path $homeBinDir $name) -ErrorAction SilentlyContinue
+        if ($localCopy -and $homeCopy) {
+            $localHash = (Get-FileHash -LiteralPath $localCopy.FullName -Algorithm SHA256).Hash
+            $homeHash = (Get-FileHash -LiteralPath $homeCopy.FullName -Algorithm SHA256).Hash
+            if ($localHash -ne $homeHash) {
+                Add-CheckResult -Name "install:shadow:$name" -Status "warn" -Detail "Divergent copies exist in ~/.local/bin and ~/bin; remove the stale copy to avoid PATH shadowing" -Path $localCopy.FullName
             }
         }
     }
@@ -639,10 +694,15 @@ function Test-AgentBusClientConfig {
     }
 
     $serverUrl = [string]$json.server_url
+    $serverUrls = @($json.server_urls | Where-Object { $null -ne $_ })
+    $isRemoteFleetClient = $serverUrls.Count -gt 0
     $authToken = [string]$json.auth_token
     $hasProcessToken = -not [string]::IsNullOrWhiteSpace($env:AGENT_BUS_AUTH_TOKEN)
 
-    if ([string]::IsNullOrWhiteSpace($serverUrl)) {
+    if ($isRemoteFleetClient) {
+        Add-CheckResult -Name "client-config:server-urls" -Status "ok" -Detail "Remote fleet candidate routing configured ($($serverUrls.Count) candidate(s))" -Path $Path
+    }
+    elseif ([string]::IsNullOrWhiteSpace($serverUrl)) {
         Add-CheckResult -Name "client-config:server-url" -Status "warn" -Detail "server_url is absent; CLI will use direct Redis mode" -Path $Path
     }
     elseif ($serverUrl -ne $ExpectedServerUrl) {
@@ -659,18 +719,20 @@ function Test-AgentBusClientConfig {
         Add-CheckResult -Name "client-config:auth-token" -Status "ok" -Detail "Client has a bearer-token source for authenticated AgentHub routes" -Path $Path
     }
 
-    if ([string]$json.redis_url -ne $ExpectedRedisUrl) {
-        Add-CheckResult -Name "client-config:redis-url" -Status "warn" -Detail "redis_url should be $ExpectedRedisUrl to avoid Windows localhost/IPv6 drift" -Path $Path
-    }
-    else {
-        Add-CheckResult -Name "client-config:redis-url" -Status "ok" -Detail "redis_url is IPv4-loopback explicit" -Path $Path
-    }
+    if (-not $isRemoteFleetClient) {
+        if ([string]$json.redis_url -ne $ExpectedRedisUrl) {
+            Add-CheckResult -Name "client-config:redis-url" -Status "warn" -Detail "redis_url should be $ExpectedRedisUrl to avoid Windows localhost/IPv6 drift" -Path $Path
+        }
+        else {
+            Add-CheckResult -Name "client-config:redis-url" -Status "ok" -Detail "redis_url is IPv4-loopback explicit" -Path $Path
+        }
 
-    if ([string]$json.database_url -ne $ExpectedDatabaseUrl) {
-        Add-CheckResult -Name "client-config:database-url" -Status "warn" -Detail "database_url should be $ExpectedDatabaseUrl for local durability checks" -Path $Path
-    }
-    else {
-        Add-CheckResult -Name "client-config:database-url" -Status "ok" -Detail "database_url is IPv4-loopback explicit" -Path $Path
+        if ([string]$json.database_url -ne $ExpectedDatabaseUrl) {
+            Add-CheckResult -Name "client-config:database-url" -Status "warn" -Detail "database_url should be $ExpectedDatabaseUrl for local durability checks" -Path $Path
+        }
+        else {
+            Add-CheckResult -Name "client-config:database-url" -Status "ok" -Detail "database_url is IPv4-loopback explicit" -Path $Path
+        }
     }
 }
 
@@ -720,10 +782,23 @@ if (-not $CodexOnly) {
     }
 
     Test-AgentBusClientConfig -Path (Join-Path $HomeDir ".config/agent-bus/config.json") -ServiceAuthState $serviceAuthState
-    Test-AgentBusJsonMcp -Path (Join-Path $HomeDir ".claude/mcp.json") -ClientName "claude"
-    Test-AgentBusJsonMcp -Path (Join-Path $HomeDir ".claude.json") -ClientName "claude-legacy"
+    Test-AgentBusJsonMcp -Path (Join-Path $HomeDir ".claude.json") -ClientName "claude-code"
+    if (Test-Path -LiteralPath (Join-Path $HomeDir ".claude/mcp.json")) {
+        Test-AgentBusJsonMcp -Path (Join-Path $HomeDir ".claude/mcp.json") -ClientName "claude-legacy"
+    }
     Test-AgentBusJsonMcp -Path (Join-Path $HomeDir ".gemini/settings.json") -ClientName "gemini"
-    Test-JsonSyntax -Path (Join-Path $HomeDir ".antigravity/argv.json") | Out-Null
+    foreach ($agTarget in @(
+        @{ Path = (Join-Path $HomeDir ".gemini/config/mcp_config.json"); Name = "antigravity-config" },
+        @{ Path = (Join-Path $HomeDir ".gemini/antigravity/mcp_config.json"); Name = "antigravity" },
+        @{ Path = (Join-Path $HomeDir ".gemini/antigravity-cli/mcp_config.json"); Name = "antigravity-cli" }
+    )) {
+        if (Test-Path -LiteralPath $agTarget.Path) {
+            Test-AgentBusJsonMcp -Path $agTarget.Path -ClientName $agTarget.Name
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $HomeDir ".antigravity/argv.json")) {
+        Test-JsonSyntax -Path (Join-Path $HomeDir ".antigravity/argv.json") | Out-Null
+    }
     Test-TextConfig -Path (Join-Path $HomeDir ".agents/AGENT_COORDINATION.md") -Needle "agent-bus" -Label "agents:coordination-doc"
     Test-TextConfig -Path (Join-Path $HomeDir ".codex/AGENT_COORDINATION.md") -Needle "agent-bus" -Label "codex:coordination-doc"
     Test-ExampleConfig

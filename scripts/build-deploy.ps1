@@ -174,11 +174,22 @@ function Copy-AgentBusBinary {
         [Parameter(Mandatory = $true)][string]$Label
     )
 
+    $resolvedDest = [IO.Path]::GetFullPath($Destination, (Get-Location).ProviderPath)
+    $destDir = Split-Path -Parent $resolvedDest
+    if (-not [string]::IsNullOrWhiteSpace($destDir) -and -not (Test-Path -LiteralPath $destDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    }
+
     try {
         Copy-Item -LiteralPath $Source -Destination $Destination -Force
     }
     catch {
         throw "$Label deployment failed for '$Destination'. The existing binary may be in use. $($_.Exception.Message)"
+    }
+
+    $destItem = Get-Item -LiteralPath $Destination -ErrorAction Stop
+    if ($destItem.Length -le 0) {
+        throw "$Label deployment verification failed for '$Destination': installed binary is empty."
     }
 
     $sourceHash = (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash
@@ -396,6 +407,18 @@ try {
         Write-Host "Deploying MCP binary to $McpDeployPath..."
         Copy-AgentBusBinary -Source $mcpTargetBinary -Destination $McpDeployPath -Label "MCP"
         Write-Host "MCP deploy complete."
+    }
+
+    $cwd = (Get-Location).ProviderPath
+    $deployDirs = @(
+        @($CliDeployPath, $DeployPath, $McpDeployPath) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            ForEach-Object { Split-Path -Parent ([IO.Path]::GetFullPath($_, $cwd)) } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Select-Object -Unique
+    )
+    foreach ($deployTarget in $deployDirs) {
+        $null = Confirm-AgentBusInstallDirOnPath -InstallDir $deployTarget
     }
 
     # Step 5: Reinstall/start service
