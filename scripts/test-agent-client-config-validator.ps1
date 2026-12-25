@@ -531,6 +531,24 @@ RUST_LOG = "error"
 "@ | Set-Content -LiteralPath $hyphenCodexPath -Encoding utf8
     Invoke-CodexFixtureValidation -ConfigPath $hyphenCodexPath -Strict
 
+    & $fixtureInstaller `
+        -Claude:$false `
+        -Codex:$true `
+        -Gemini:$false `
+        -Antigravity:$false `
+        -CodexConfigPath $hyphenCodexPath `
+        -CommandPath $McpBinaryPath `
+        -RedisUrl "redis://localhost:1/0" `
+        -DatabaseUrl "postgresql://postgres@localhost:1/validator_fixture" `
+        -ServerUrl "http://localhost:1" `
+        -NoBackup
+
+    $hyphenCodexUpdated = Get-Content -LiteralPath $hyphenCodexPath -Raw
+    if ($hyphenCodexUpdated -notmatch '(?m)^\[mcp_servers\.agent-bus\]\r?$' -or
+        $hyphenCodexUpdated -match '(?m)^\[mcp_servers\.agent_bus\]\r?$') {
+        throw "Installer did not preserve the hyphenated [mcp_servers.agent-bus] table key."
+    }
+
     # Duplicate underscore + hyphen Codex tables must be rejected.
     $duplicateCodexTablesPath = Join-Path $fixtureRoot "duplicate-codex-tables.toml"
     @"
@@ -549,9 +567,9 @@ args = []
     if (-not $WineTestLauncher) {
         $fakeHome = Join-Path $fixtureRoot "fake-home"
         $fakeBin = Join-Path $fakeHome "bin"
-        $fakeGeminiConfigDir = Join-Path $fakeHome ".gemini\config"
+        $fakeGeminiConfigDir = Join-Path $fakeHome ".gemini" "config"
         $fakeCodexDir = Join-Path $fakeHome ".codex"
-        $fakeClientConfigDir = Join-Path $fakeHome ".config\agent-bus"
+        $fakeClientConfigDir = Join-Path $fakeHome ".config" "agent-bus"
         New-Item -ItemType Directory -Path $fakeBin, $fakeGeminiConfigDir, $fakeCodexDir, $fakeClientConfigDir -Force | Out-Null
 
         # Stage isolated binaries in $fakeBin and prepend $fakeBin to PATH so validation
@@ -647,7 +665,7 @@ RUST_LOG = "error"
                 -SkipMcpSmoke | Out-String)
 
             # First-time installation to a nonexistent -AntigravityConfigPath must create parent dirs and valid JSON.
-            $freshAgConfig = Join-Path $fixtureRoot "fresh-antigravity\.gemini\config\mcp_config.json"
+            $freshAgConfig = Join-Path $fixtureRoot "fresh-antigravity" ".gemini" "config" "mcp_config.json"
             & $fixtureInstaller `
                 -Claude:$false `
                 -Codex:$false `

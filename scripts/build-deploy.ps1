@@ -174,7 +174,8 @@ function Copy-AgentBusBinary {
         [Parameter(Mandatory = $true)][string]$Label
     )
 
-    $destDir = Split-Path -Parent $Destination
+    $resolvedDest = [IO.Path]::GetFullPath($Destination, (Get-Location).ProviderPath)
+    $destDir = Split-Path -Parent $resolvedDest
     if (-not [string]::IsNullOrWhiteSpace($destDir) -and -not (Test-Path -LiteralPath $destDir -PathType Container)) {
         New-Item -ItemType Directory -Path $destDir -Force | Out-Null
     }
@@ -408,7 +409,15 @@ try {
         Write-Host "MCP deploy complete."
     }
 
-    foreach ($deployTarget in @($CliDeployPath, $DeployPath, $McpDeployPath) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { Split-Path -Parent $_ } | Select-Object -Unique) {
+    $cwd = (Get-Location).ProviderPath
+    $deployDirs = @(
+        @($CliDeployPath, $DeployPath, $McpDeployPath) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            ForEach-Object { Split-Path -Parent ([IO.Path]::GetFullPath($_, $cwd)) } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Select-Object -Unique
+    )
+    foreach ($deployTarget in $deployDirs) {
         $null = Confirm-AgentBusInstallDirOnPath -InstallDir $deployTarget
     }
 
