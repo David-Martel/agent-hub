@@ -295,10 +295,10 @@ if ($Gemini) {
     else {
         $json = [ordered]@{}
     }
-    if (-not $json.ContainsKey("mcpServers") -or $null -eq $json.mcpServers) {
-        $json.mcpServers = [ordered]@{}
+    if (-not $json.Contains("mcpServers") -or $null -eq $json["mcpServers"]) {
+        $json["mcpServers"] = [ordered]@{}
     }
-    $json.mcpServers["agent-bus"] = [ordered]@{
+    $json["mcpServers"]["agent-bus"] = [ordered]@{
         command = $command
         args = $stdioArgs
         timeout = 30000
@@ -319,17 +319,17 @@ if ($antigravityEnabled -and $antigravityTargets.Count -gt 0) {
         else {
             $json = [ordered]@{}
         }
-        if (-not $json.ContainsKey("mcpServers") -or $null -eq $json.mcpServers) {
-            $json.mcpServers = [ordered]@{}
+        if (-not $json.Contains("mcpServers") -or $null -eq $json["mcpServers"]) {
+            $json["mcpServers"] = [ordered]@{}
         }
         $entry = [ordered]@{
             command = $command
             env     = $sharedEnv
         }
         if ($stdioArgs.Count -gt 0) {
-            $entry.args = $stdioArgs
+            $entry["args"] = $stdioArgs
         }
-        $json.mcpServers["agent-bus"] = $entry
+        $json["mcpServers"]["agent-bus"] = $entry
         $json | ConvertTo-Json -Depth 100 | Set-Content -Path $agPath -Encoding UTF8
         Write-Host "Updated Antigravity MCP config at $agPath"
     }

@@ -612,6 +612,25 @@ RUST_LOG = "error"
             -HomeDir $fakeHome `
             -CodexConfigPath $fakeCodexToml `
             -SkipMcpSmoke | Out-String)
+
+        # First-time installation to a nonexistent -AntigravityConfigPath must create parent dirs and valid JSON.
+        $freshAgConfig = Join-Path $fixtureRoot "fresh-antigravity\.gemini\config\mcp_config.json"
+        & $fixtureInstaller `
+            -Claude:$false `
+            -Codex:$false `
+            -Gemini:$false `
+            -Antigravity:$true `
+            -AntigravityConfigPath $freshAgConfig `
+            -CodexConfigPath $fakeCodexToml `
+            -CommandPath $McpBinaryPath `
+            -NoBackup
+        if (-not (Test-Path -LiteralPath $freshAgConfig -PathType Leaf)) {
+            throw "Installer did not create a new Antigravity config at $freshAgConfig."
+        }
+        $freshAg = Get-Content -LiteralPath $freshAgConfig -Raw | ConvertFrom-Json
+        if ($freshAg.mcpServers."agent-bus".command -ne $McpBinaryPath) {
+            throw "Fresh Antigravity config did not record expected command $McpBinaryPath."
+        }
     }
 
     if (-not $WineTestLauncher) {
