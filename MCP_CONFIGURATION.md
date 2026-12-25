@@ -137,6 +137,8 @@ practices.
 
 ## Windows locations
 
+- Claude Code (user scope): `%USERPROFILE%\.claude.json`
+- Antigravity: `%USERPROFILE%\.gemini\config\mcp_config.json` (and `%USERPROFILE%\.gemini\antigravity\mcp_config.json` if present)
 - Codex: `%USERPROFILE%\.codex\config.toml`
 - Claude Desktop: `%APPDATA%\Claude\claude_desktop_config.json`
 - Gemini CLI: `%USERPROFILE%\.gemini\settings.json`

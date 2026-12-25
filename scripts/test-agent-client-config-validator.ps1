@@ -388,6 +388,7 @@ AGENT_BUS_STARTUP_ENABLED = "false"
                 -Claude:$false `
                 -Codex:$true `
                 -Gemini:$false `
+                -Antigravity:$false `
                 -CodexConfigPath $duplicateEnvironmentPath `
                 -CommandPath $McpBinaryPath `
                 -RedisUrl "redis://localhost:1/0" `
@@ -413,6 +414,7 @@ AGENT_BUS_STARTUP_ENABLED = "false"
             -Claude:$false `
             -Codex:$true `
             -Gemini:$false `
+            -Antigravity:$false `
             -CodexConfigPath $preflightPath `
             -CommandPath $McpBinaryPath `
             -RedisUrl "redis://localhost:1/0" `
@@ -457,6 +459,7 @@ status_line = ["model"]
         -Claude:$false `
         -Codex:$true `
         -Gemini:$false `
+        -Antigravity:$false `
         -CodexConfigPath $managedSuffixPath `
         -CommandPath $McpBinaryPath `
         -RedisUrl "redis://localhost:1/0" `
@@ -498,6 +501,7 @@ status_line = ["model"]
         -Claude:$false `
         -Codex:$true `
         -Gemini:$false `
+        -Antigravity:$false `
         -CodexConfigPath $legacyIndentedSuffixPath `
         -CommandPath $McpBinaryPath `
         -RedisUrl "redis://localhost:1/0" `
@@ -512,6 +516,102 @@ status_line = ["model"]
     }
     if ([regex]::Matches($legacyIndentedSuffixContent, '(?m)^# BEGIN agent-bus MCP').Count -ne 1) {
         throw "Legacy upgrade did not produce exactly one managed agent-bus block."
+    }
+
+    # Hyphenated Codex table [mcp_servers.agent-bus] is accepted and preserved by installer.
+    $hyphenCodexPath = Join-Path $fixtureRoot "hyphen-codex.toml"
+    @"
+[mcp_servers.agent-bus]
+command = "$(ConvertTo-TomlBasicString -Value $McpBinaryPath)"
+args = []
+
+[mcp_servers.agent-bus.env]
+AGENT_BUS_STARTUP_ENABLED = "false"
+RUST_LOG = "error"
+"@ | Set-Content -LiteralPath $hyphenCodexPath -Encoding utf8
+    Invoke-CodexFixtureValidation -ConfigPath $hyphenCodexPath -Strict
+
+    # Duplicate underscore + hyphen Codex tables must be rejected.
+    $duplicateCodexTablesPath = Join-Path $fixtureRoot "duplicate-codex-tables.toml"
+    @"
+[mcp_servers.agent_bus]
+command = "$(ConvertTo-TomlBasicString -Value $McpBinaryPath)"
+args = []
+
+[mcp_servers.agent-bus]
+command = "$(ConvertTo-TomlBasicString -Value $McpBinaryPath)"
+args = []
+"@ | Set-Content -LiteralPath $duplicateCodexTablesPath -Encoding utf8
+    Assert-ConfigRejected -ConfigPath $duplicateCodexTablesPath
+
+    # JSON MCP validator must fail when Antigravity mcp_config.json references a missing hashed binary,
+    # and pass after install-mcp-clients.ps1 repoints it to an existing binary.
+    if (-not $WineTestLauncher) {
+        $fakeHome = Join-Path $fixtureRoot "fake-home"
+        $fakeBin = Join-Path $fakeHome "bin"
+        $fakeGeminiConfigDir = Join-Path $fakeHome ".gemini\config"
+        $fakeCodexDir = Join-Path $fakeHome ".codex"
+        New-Item -ItemType Directory -Path $fakeBin, $fakeGeminiConfigDir, $fakeCodexDir -Force | Out-Null
+
+        $fakeCodexToml = Join-Path $fakeCodexDir "config.toml"
+        @"
+[mcp_servers.agent-bus]
+command = "$(ConvertTo-TomlBasicString -Value $McpBinaryPath)"
+args = []
+
+[mcp_servers.agent-bus.env]
+AGENT_BUS_STARTUP_ENABLED = "false"
+RUST_LOG = "error"
+"@ | Set-Content -LiteralPath $fakeCodexToml -Encoding utf8
+
+        $missingHashBin = Join-Path $fakeBin "agent-bus-mcp-d2d57ef.exe"
+        $fakeAgConfig = Join-Path $fakeGeminiConfigDir "mcp_config.json"
+        @{
+            mcpServers = @{
+                "agent-bus" = @{
+                    command = $missingHashBin
+                    env = @{
+                        AGENT_BUS_STARTUP_ENABLED = "false"
+                        RUST_LOG = "error"
+                    }
+                }
+            }
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fakeAgConfig -Encoding utf8
+
+        $staleAgRejected = $false
+        try {
+            $null = (& (Join-Path $PSScriptRoot "validate-agent-client-configs.ps1") `
+                -HomeDir $fakeHome `
+                -CodexConfigPath $fakeCodexToml `
+                -SkipMcpSmoke | Out-String)
+        }
+        catch {
+            $staleAgRejected = $true
+        }
+        if (-not $staleAgRejected) {
+            throw "Validator accepted Antigravity mcp_config.json with a missing agent-bus-mcp executable."
+        }
+
+        & $fixtureInstaller `
+            -Claude:$false `
+            -Codex:$false `
+            -Gemini:$false `
+            -Antigravity:$true `
+            -AntigravityConfigPath $fakeAgConfig `
+            -CodexConfigPath $fakeCodexToml `
+            -CommandPath $McpBinaryPath `
+            -NoBackup
+
+        $repairedAg = Get-Content -LiteralPath $fakeAgConfig -Raw | ConvertFrom-Json
+        if ($repairedAg.mcpServers."agent-bus".command -ne $McpBinaryPath) {
+            throw "Installer did not repoint Antigravity mcp_config.json to $McpBinaryPath."
+        }
+
+        # Re-validating the fake home should now succeed (no failures).
+        $null = (& (Join-Path $PSScriptRoot "validate-agent-client-configs.ps1") `
+            -HomeDir $fakeHome `
+            -CodexConfigPath $fakeCodexToml `
+            -SkipMcpSmoke | Out-String)
     }
 
     if (-not $WineTestLauncher) {
