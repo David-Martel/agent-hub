@@ -2630,6 +2630,20 @@ pub fn bus_list_presence(
     Ok(results)
 }
 
+/// Request a routing response instead of a full diagnostic on compatible hubs.
+pub const ROUTE_PROBE_HEADER: &str = "x-agent-bus-probe";
+/// Wire revision for the minimal route response.
+pub const ROUTE_PROBE_VERSION: &str = "route-v1";
+
+/// Return live transport availability and identity without checking durable history.
+pub async fn route_health(settings: &Settings) -> serde_json::Value {
+    serde_json::json!({
+        "ok": crate::redis_health::route_ready(settings).await,
+        "build_version": crate::build_info::BUILD_VERSION,
+        "hub_identity": hub_identity(settings.hub_identity.as_deref()),
+    })
+}
+
 /// Get bus health.
 ///
 /// Redis uses a fresh owned connection with a 750 ms aggregate network budget.
