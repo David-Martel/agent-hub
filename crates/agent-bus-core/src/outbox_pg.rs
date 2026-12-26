@@ -1,6 +1,8 @@
 //! Bounded synchronous replay durability using an owned async PG connection.
 use crate::models::{Message, Presence, Sensitivity};
-use crate::postgres_store::{parse_timestamp_utc, postgres_storage_sql};
+use crate::postgres_store::{
+    parse_timestamp_utc, postgres_storage_sql, storage_cache, storage_cache_key, storage_ready,
+};
 use crate::settings::Settings;
 use std::time::Duration;
 use uuid::Uuid;
@@ -9,6 +11,29 @@ use uuid::Uuid;
 pub(crate) enum Event<'a> {
     Message(&'a Message),
     Presence(&'a Presence, Uuid, &'a str),
+}
+
+// Share ensure_postgres_storage's exact database/table readiness. Even
+// ALTER ... IF NOT EXISTS can wait behind ordinary reads. Keep cold setup on
+// this owned connection under the replay deadline.
+async fn ensure_replay_storage(
+    client: &tokio_postgres::Client,
+    settings: &Settings,
+) -> anyhow::Result<()> {
+    if !storage_ready(settings) {
+        client
+            .batch_execute("create schema if not exists agent_bus")
+            .await?;
+        client
+            .batch_execute(&postgres_storage_sql(settings))
+            .await?;
+        if let Some(key) = storage_cache_key(settings)
+            && let Ok(mut cache) = storage_cache().lock()
+        {
+            cache.insert(key);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn persist(settings: &Settings, event: Event<'_>) -> bool {
@@ -35,12 +60,7 @@ pub(crate) fn persist(settings: &Settings, event: Event<'_>) -> bool {
         // No spawned writer/pump. Both futures are dropped together on timeout
         // or query completion, so the owned PG connection cannot outlive this call.
         let operation = async {
-            client
-                .batch_execute("create schema if not exists agent_bus")
-                .await?;
-            client
-                .batch_execute(&postgres_storage_sql(settings))
-                .await?;
+            ensure_replay_storage(&client, settings).await?;
             match event {
                 Event::Message(message) => {
                     let message_id = Uuid::parse_str(&message.id)
@@ -115,6 +135,14 @@ pub(crate) fn persist(settings: &Settings, event: Event<'_>) -> bool {
     })
     .unwrap_or(false);
     runtime.shutdown_timeout(Duration::from_millis(100));
+    // A replaced database may invalidate readiness. Leave the request
+    // unsettled and allow the next attempt to repair schema on a fresh connection.
+    if !result
+        && let Some(key) = storage_cache_key(settings)
+        && let Ok(mut cache) = storage_cache().lock()
+    {
+        cache.remove(&key);
+    }
     result
 }
 
@@ -122,6 +150,54 @@ pub(crate) fn persist(settings: &Settings, event: Event<'_>) -> bool {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    // Protects persist's write deadline when diagnostics hold ordinary read
+    // locks. Repeated ALTER TABLE would stall here. Disposable backends only.
+    #[test]
+    #[ignore = "requires disposable Redis and PostgreSQL"]
+    fn outbox_warm_replay_commits_once_during_a_history_read() {
+        let settings = crate::test_support::backend_settings();
+        let mut client =
+            postgres::Client::connect(settings.database_url.as_deref().unwrap(), postgres::NoTls)
+                .unwrap();
+        let request_id = Uuid::new_v4();
+        let presence = Presence {
+            agent: "reader-fixture".to_owned(),
+            status: "online".to_owned(),
+            protocol_version: "1.0".to_owned(),
+            timestamp_utc: "2026-01-01T00:00:00.000000Z".to_owned(),
+            session_id: "fixture".to_owned(),
+            capabilities: vec![],
+            metadata: serde_json::json!({}),
+            ttl_seconds: 1,
+        };
+        let event = Event::Presence(&presence, request_id, "fixture");
+        assert!(persist(
+            &settings,
+            Event::Presence(&presence, Uuid::new_v4(), "fixture")
+        ));
+        let mut reader = client.transaction().unwrap();
+        reader
+            .batch_execute(&format!(
+                "lock table {} in access share mode",
+                settings.message_table
+            ))
+            .unwrap();
+        assert!(persist(&settings, event), "a reader blocked warm replay");
+        assert!(persist(&settings, event));
+        let count: i64 = reader
+            .query_one(
+                &format!(
+                    "select count(*) from {} where replay_request_id=$1",
+                    settings.presence_event_table
+                ),
+                &[&request_id],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 1);
+    }
+
     #[test]
     fn outbox_stalled_pg_handshake_is_bounded_and_owned_connection_reaches_eof() {
         let listener = std::net::TcpListener::bind("localhost:0").unwrap();

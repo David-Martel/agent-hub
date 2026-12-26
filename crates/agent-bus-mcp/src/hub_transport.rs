@@ -21,6 +21,7 @@ use agent_bus_core::hub::ProbeInfo;
 use agent_bus_core::hub::invalidate_configured_cache;
 use agent_bus_core::hub_candidates::{HubAuth, SystemEnv};
 use agent_bus_core::link_route::{AsyncProbe, ProbeFuture};
+use agent_bus_core::redis_bus::{ROUTE_PROBE_HEADER, ROUTE_PROBE_VERSION};
 use agent_bus_core::remote_dispatch::RemoteMcpTransport;
 use agent_bus_core::settings::Settings;
 use agent_bus_core::settings::redact_url;
@@ -121,6 +122,7 @@ impl HttpMcpTransport {
         let response = self
             .authed(&health_url, self.client().ok()?.get(&health_url))
             .ok()?
+            .header(ROUTE_PROBE_HEADER, ROUTE_PROBE_VERSION)
             .timeout(Duration::from_millis(
                 self.settings.probe_connect_timeout_ms,
             ))
@@ -813,6 +815,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    // Protects probe_health_async from issuing a full diagnostic during route
+    // selection. Needs a loopback peer and checks that tool traffic stays separate.
+    #[test]
+    fn only_mcp_route_selection_uses_the_probe_header() {
+        let (url, handle) = capture_mock(200, String::new(), 2);
+        let transport = transport_with_token(Some("fixture"), &url);
+        assert!(transport.probe_health(&url).is_some());
+        transport
+            .call_tool(&url, "bus_health", &Map::new())
+            .expect("normal tool request");
+        let requests = handle.join().expect("fixture completion");
+        assert!(requests[0].contains("x-agent-bus-probe: route-v1\r\n"));
+        assert!(requests[0].contains("authorization: bearer fixture\r\n"));
+        assert!(!requests[1].contains("x-agent-bus-probe"));
     }
 
     #[test]

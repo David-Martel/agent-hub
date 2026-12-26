@@ -107,7 +107,16 @@ fn probe_with_budget(settings: &Settings, budget: Duration) -> RedisHealth {
     })
 }
 
-async fn probe_async(settings: &Settings, progress: &mut RedisHealth) {
+/// Routing needs a live Redis round trip, without pool checkout or history queries.
+pub(crate) async fn route_ready(settings: &Settings) -> bool {
+    tokio::time::timeout(REDIS_HEALTH_BUDGET, connect_and_ping(settings))
+        .await
+        .is_ok_and(|result| matches!(result, Some((_, true))))
+}
+
+async fn connect_and_ping(
+    settings: &Settings,
+) -> Option<(redis::aio::MultiplexedConnection, bool)> {
     for url in loopback_url_candidates(&settings.redis_url) {
         refuse_live_bus_in_unit_tests(&url);
         // Enforce the same host policy before Client construction as well as
@@ -125,23 +134,31 @@ async fn probe_async(settings: &Settings, progress: &mut RedisHealth) {
         else {
             continue;
         };
-        progress.ok = redis::cmd("PING")
+        let ok = redis::cmd("PING")
             .query_async::<String>(&mut connection)
             .await
             .is_ok_and(|pong| pong == "PONG");
-        progress.stream_length = redis::cmd("XLEN")
-            .arg(&settings.stream_key)
-            .query_async::<u64>(&mut connection)
-            .await
-            .ok();
-        progress.persistence = redis::cmd("INFO")
-            .arg("persistence")
-            .query_async::<String>(&mut connection)
-            .await
-            .ok()
-            .map(|info| persistence_summary(&info));
-        return;
+        return Some((connection, ok));
     }
+    None
+}
+
+async fn probe_async(settings: &Settings, progress: &mut RedisHealth) {
+    let Some((mut connection, ok)) = connect_and_ping(settings).await else {
+        return;
+    };
+    progress.ok = ok;
+    progress.stream_length = redis::cmd("XLEN")
+        .arg(&settings.stream_key)
+        .query_async::<u64>(&mut connection)
+        .await
+        .ok();
+    progress.persistence = redis::cmd("INFO")
+        .arg("persistence")
+        .query_async::<String>(&mut connection)
+        .await
+        .ok()
+        .map(|info| persistence_summary(&info));
 }
 
 fn local_redis_url(value: &str) -> bool {
@@ -186,6 +203,27 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    // Protects route_ready's bounded cost. Detects moving full health work back
+    // onto each route race. Needs only the owned RESP fixture below.
+    #[tokio::test]
+    async fn route_ping_omits_diagnostics_and_closes_its_connection() {
+        let peer = OwnedPeer::new(PeerMode::Healthy);
+        assert!(route_ready(&peer.settings()).await);
+        // Let the runtime poll the connection driver's cancellation while the
+        // peer waits for EOF on its own thread.
+        let seen = tokio::task::spawn_blocking(move || peer.finish())
+            .await
+            .unwrap();
+        assert!(seen.client_closed);
+        assert!(seen.commands.iter().any(|c| c[0] == "PING"));
+        assert!(
+            !seen
+                .commands
+                .iter()
+                .any(|c| matches!(c[0].as_str(), "XLEN" | "INFO"))
+        );
+    }
 
     const TEST_BUDGET: Duration = Duration::from_millis(500);
     const FIXTURE_LIMIT: Duration = Duration::from_secs(4);
