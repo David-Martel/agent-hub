@@ -9,7 +9,8 @@ or unreadable/invalid configuration fails closed before backend access.
 ```json
 {
   "server_urls": [
-    "http://hub.internal:8400",
+    {"url":"http://work.internal:8400", "role":"authoritative", "hub":"dtm-work"},
+    {"url":"http://qnap.internal:8400", "role":"authoritative", "hub":"dtm-work"},
     {"url":"https://cloud.example.com", "role":"cloud", "token_file":"~/.config/agentbus-cloud/agent.token"}
   ],
   "probe_connect_timeout_ms": 750,
@@ -18,11 +19,13 @@ or unreadable/invalid configuration fails closed before backend access.
 }
 ```
 
-The example uses placeholders. Keep secrets outside repositories and MCP
+Replace these placeholder URLs with verified routes on the managed network
+and the approved cloud endpoint.
+Keep secrets outside repositories and MCP
 configuration. Token files must be readable only by the intended account.
 `token_env` names an environment variable; `token_file` names a file read at
 request time. They are mutually exclusive. Unknown keys, invalid URLs,
-ambiguous candidates and multiple authorities are rejected.
+ambiguous candidates and distinct authorities are rejected.
 
 Legacy string entries use the global on-site token only on trusted local or
 private endpoints. Public endpoints and `cloud` candidates never receive that
@@ -31,8 +34,9 @@ candidate; it never falls back to the global token. Requests use parsed
 origin and path boundaries, and automatic redirects are disabled.
 
 The first candidate defaults to `authoritative`; later candidates default to
-`fallback`. Explicit roles override those defaults. Only one candidate may be
-authoritative, and cloud candidates cannot grant authoritative claims.
+`fallback`. Explicit roles override those defaults. Multiple authoritative
+routes require the same explicit hub identity. Cloud candidates cannot grant
+authoritative claims.
 Claim requests probe the authority directly even if an earlier read selected
 a cached fallback. A configured but unreachable hub list reports offline;
 it never silently creates a local fleet store.
@@ -47,11 +51,32 @@ failed operations invalidate both caches.
 
 ## Current deployment boundaries
 
-On DTM-P1GEN7 the authoritative fleet hub is ASUS, reached through the
-configured fabric/LAN candidates. The Windows local NSSM hub on port 18400 is
+Work owns the store. QNAP proxies to that same hub with retries disabled.
+It cannot serve writes during an origin outage. Qualify each route with an
+authenticated operation and verify its identity before adding it. Check
+[durable outbox debt](durable-outbox.md) before and after changing candidates.
+Drain the old scope first. Keep its configuration available for recovery.
+The Windows local NSSM hub on port 18400 is
 an independent maintenance service and must not be inserted as a fallback
 for fleet coordination. Session hooks must respect the client configuration
 instead of forcing `localhost:8400`.
+
+[CLI](../crates/agent-bus-cli/src/server_mode.rs) and
+[MCP](../crates/agent-bus-mcp/src/hub_transport.rs) can probe routes concurrently.
+They send `X-Agent-Bus-Probe: route-v1` to `GET /health`. The
+[handler](../crates/agent-bus-http/src/http.rs) checks Redis PING and returns
+only `ok`, `hub_identity` and `build_version`, with HTTP 503 on failure.
+Older hubs return the usual health body. Use an unmarked request for operator
+diagnostics and check storage separately. Forward the header and respect
+`Vary` in proxies. Never cache authenticated requests. Durable writes follow
+the ordered replay path and must not be fanned out to independent stores.
+
+[PostgreSQL replay](../crates/agent-bus-core/src/outbox_pg.rs) shares schema
+readiness with the ordinary history path for the exact database and table
+pair. Once initialized, a history reader can hold its read lock while the
+hub commits replay events. A failed write leaves the request unsettled and
+invalidates readiness for the next attempt. Exercise this with the disposable
+backend test `outbox_warm_replay_commits_once_during_a_history_read`.
 
 Cloudflare public reachability and authentication are distinct from route
 support and synchronization. The live public health endpoint responded and

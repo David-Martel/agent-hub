@@ -444,7 +444,21 @@ impl EncodingQuery {
 pub(crate) async fn http_health_handler(
     State(state): State<AppState>,
     Query(enc): Query<EncodingQuery>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
+    use agent_bus_core::redis_bus::{ROUTE_PROBE_HEADER, ROUTE_PROBE_VERSION, route_health};
+    if headers
+        .get(ROUTE_PROBE_HEADER)
+        .is_some_and(|value| value == ROUTE_PROBE_VERSION)
+    {
+        let body = route_health(&state.settings).await;
+        let status = if body["ok"] == true {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        return (status, [(header::VARY, ROUTE_PROBE_HEADER)], Json(body)).into_response();
+    }
     let pool = state.redis.clone();
     let pool_for_health = pool.clone();
     // F5: /health is always unauthenticated (the auth middleware exempts it).
@@ -496,11 +510,13 @@ pub(crate) async fn http_health_handler(
 
     if enc.is_toon() {
         axum::response::Response::builder()
+            .header(header::VARY, ROUTE_PROBE_HEADER)
             .header("Content-Type", "text/plain; charset=utf-8")
             .body(axum::body::Body::from(format_health_toon(&result)))
             .unwrap_or_default()
     } else {
         axum::response::Response::builder()
+            .header(header::VARY, ROUTE_PROBE_HEADER)
             .header("Content-Type", "application/json")
             .body(axum::body::Body::from(
                 serde_json::to_string(&val).unwrap_or_default(),
@@ -4641,6 +4657,50 @@ mod tests {
             shutdown_signal: Arc::new(Notify::new()),
             pubsub_workers: Arc::new(PubSubWorkers::default()),
             cloud_sync: None,
+        }
+    }
+
+    // Protects http_health_handler's routing contract. A closed loopback port
+    // must reject a route without exposing pool or storage details. A normal
+    // request still returns its full diagnostic, even when Redis is down.
+    #[tokio::test]
+    async fn route_probe_rejects_unavailable_redis_and_keeps_diagnostics_separate() {
+        let mut state = test_state();
+        let settings = Arc::make_mut(&mut state.settings);
+        settings.hub_identity = Some("test-hub".into());
+        settings.redis_url = "redis://127.0.0.1:1/0".into();
+        settings.database_url = None;
+        for hint in [None, Some("route-v1"), Some("unknown")] {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = hint {
+                headers.insert("x-agent-bus-probe", HeaderValue::from_static(value));
+            }
+            let response = http_health_handler(
+                State(state.clone()),
+                Query(EncodingQuery { encoding: None }),
+                headers,
+            )
+            .await
+            .into_response();
+            let minimal = hint == Some("route-v1");
+            assert_eq!(response.headers()[header::VARY], "x-agent-bus-probe");
+            assert_eq!(
+                response.status(),
+                if minimal {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::OK
+                }
+            );
+            let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["hub_identity"], "test-hub");
+            assert_eq!(body["ok"], false);
+            assert_eq!(body.get("pool").is_none(), minimal);
+            if minimal {
+                assert_eq!(body.as_object().unwrap().len(), 3);
+                assert!(body["build_version"].is_string());
+            }
         }
     }
 

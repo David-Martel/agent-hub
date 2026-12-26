@@ -140,7 +140,21 @@ async fn send_json(
     payload: Option<&serde_json::Value>,
     timeout: Option<Duration>,
 ) -> Result<serde_json::Value> {
-    let mut request = authed_request(settings, url, client.request(method.clone(), url))?;
+    let request = client.request(method.clone(), url);
+    send_guarded_json(settings, client, method, url, payload, timeout, request).await
+}
+
+#[cfg(feature = "server-mode")]
+async fn send_guarded_json(
+    settings: &Settings,
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    payload: Option<&serde_json::Value>,
+    timeout: Option<Duration>,
+    request: reqwest::RequestBuilder,
+) -> Result<serde_json::Value> {
+    let mut request = authed_request(settings, url, request)?;
     if let Some(payload) = payload {
         request = request.json(payload);
     }
@@ -293,14 +307,18 @@ async fn probe_hub_health_async(
     client: &reqwest::Client,
     url: &str,
 ) -> Option<ProbeInfo> {
+    use agent_bus_core::redis_bus::{ROUTE_PROBE_HEADER, ROUTE_PROBE_VERSION};
     let health_url = format!("{url}/health");
-    let health = match send_json(
+    let health = match send_guarded_json(
         settings,
         client,
         reqwest::Method::GET,
         &health_url,
         None,
         Some(Duration::from_millis(settings.probe_connect_timeout_ms)),
+        client
+            .get(&health_url)
+            .header(ROUTE_PROBE_HEADER, ROUTE_PROBE_VERSION),
     )
     .await
     {
@@ -931,6 +949,33 @@ mod tests {
         settings.auth_token = None;
         settings.probe_connect_timeout_ms = 750;
         settings
+    }
+
+    // Protects the distinction between selecting a route and requesting a diagnostic.
+    // Detects a missing probe hint or accidental suppression of operator metrics.
+    // Needs two disposable HTTP peers. See probe_hub_health_async and send_json above.
+    #[test]
+    fn only_route_selection_requests_the_lightweight_health_response() {
+        let (url, first) = capture_mock(200, String::new());
+        let (other, second) = capture_mock(200, String::new());
+        let mut settings = isolated_settings();
+        settings.server_urls = vec![url.clone(), other.clone()];
+        assert!(probe_hub_health(&settings, &url).is_some());
+        let client = client_for_settings(&settings).expect("guarded client");
+        run_server_future(send_json(
+            &settings,
+            &client,
+            reqwest::Method::GET,
+            &format!("{other}/health"),
+            None,
+            None,
+        ))
+        .expect("ordinary diagnostic");
+        let route = first.join().expect("route fixture").to_ascii_lowercase();
+        let full = second.join().expect("health fixture").to_ascii_lowercase();
+        assert!(route.contains("x-agent-bus-probe: route-v1"));
+        assert!(full.contains("get /health "));
+        assert!(!full.contains("x-agent-bus-probe"));
     }
 
     fn capture_mock(
