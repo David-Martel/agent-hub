@@ -356,6 +356,14 @@ if ($revision -notmatch '^[0-9a-fA-F]{7,40}$') {
 
 foreach ($machine in $machines) {
     $machineId = [string]$machine.id
+    # Reject retired aliases in imported rosters before the first local or remote probe.
+    $routeHost = ([string]$machine.client_server_url -replace '^http://', '') -split ':' | Select-Object -First 1
+    foreach ($identity in @($machineId, $machine.ssh_host, $machine.ssh_host_key_alias, $routeHost)) {
+        $label = ([string]$identity).Trim().Split('.')[0]
+        if ($label -match '^(?:fleet-)?(?:asuspro13|asus-pro-13|daat|(?:dgx-)?spark(?:-?(?:0060|3066))?|dgx-(?:0060|3066)|mitral|femoral|milly(?:laptop1)?|p16-gen2|thinkpad-p16|(?:rob-cog-)?vigil[12]|vigil-nas|xendatro)(?:-|$)') {
+            throw 'Retired machine in fleet manifest.'
+        }
+    }
     if (-not (Test-SafeFleetIdentifier -Value $machineId)) {
         throw "Unsafe fleet machine ID: $machineId"
     }

@@ -56,9 +56,9 @@ artifacts against owned Linux-container fixtures.
 
 | Target | Runner labels | Intended host | Work |
 | --- | --- | --- | --- |
-| Linux x86-64 | `self-hosted`, `Linux`, `X64`, `agent-hub-local` | vigil1 today (role label only, no host label; dtm-super-nuc runners are being added) | format, lint, unit, audit, benchmark compilation, the Linux x64 CI and release builds |
-| Linux x86-64 Docker | `self-hosted`, `Linux`, `X64`, `docker` | ASUSPRO13 and minisforum-ms01 | Linux-container build and the owned-fixture integration and history jobs. ASUS uses its Docker engine. ms01's `minisforum-ms01-agenthub-docker-1` (extra label `minisforum-ms01`) uses the dedicated `ci-agenthub` account's own rootless Podman socket; see [the ms01 carrier](../config/fleet/minisforum-ms01-agenthub/README.md) |
-| Linux ARM64 | `self-hosted`, `Linux`, `ARM64`, `fleet-build` | none since 2026-11-04 (the Sparks left the fleet); legs opt-in on `AGENT_HUB_ARM64_CAPACITY` | native and Docker builds |
+| Linux x86-64 | `self-hosted`, `Linux`, `X64`, `agent-hub-local` | dtm-work and dtm-super-nuc | format, lint, unit, audit, benchmark compilation, the Linux x64 CI and release builds |
+| Linux x86-64 Docker | `self-hosted`, `Linux`, `X64`, `docker` | dtm-work and minisforum-ms01 | Linux-container builds and owned integration and history fixtures. See [the MS01 carrier](../config/fleet/minisforum-ms01-agenthub/README.md) for its rootless Podman socket. |
+| Linux ARM64 | `self-hosted`, `Linux`, `ARM64`, `fleet-build` | no current runner, opt in through `AGENT_HUB_ARM64_CAPACITY` | native and Docker builds |
 | Windows x86-64 CI build | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker | Native MSVC build, strict Clippy, ACL and unit tests, and exactly one reusable Windows artifact per run |
 | Windows x86-64 functional smoke | `self-hosted`, `Windows`, `X64`, `agent-hub-native-smoke` | the dedicated native smoke worker | CLI and HTTP tests with same-run binaries and disposable fixtures |
 | Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker (`dtm-p1gen7`) | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
@@ -297,16 +297,14 @@ environment. Backend credentials must remain on the runner or in an approved
 secret store; they must not be committed or echoed by Actions. Roll out another
 remote backend only after proving:
 
-1. both Spark nodes use the same supported sccache version and backend;
-2. cache traffic uses the dedicated QSFP addresses and not the control network;
+1. participating workers use the same supported sccache version and backend;
+2. cache traffic uses an approved data path with measured spare capacity;
 3. credentials and backend storage are least-privilege;
 4. concurrent ARM64 builds produce identical binaries with and without cache;
 5. backend loss causes a clean local-compile fallback.
 
-The two Spark disk-cache directories remain host-local; Redis is the network
-cache protocol. Comments in a host config are not proof of an NFS mount or
-distributed cache. Use `findmnt -T ~/.cache/sccache`, test the Redis endpoint,
-and inspect `sccache --show-stats` as acceptance checks.
+Check the actual cache mount and backend with `findmnt -T ~/.cache/sccache`
+and `sccache --show-stats` before counting cache capacity.
 
 ## Coordinated stable toolchain admission
 
@@ -369,15 +367,10 @@ is recorded. Cross setup still refuses a mismatched compiler or image; it does
 not download a different compiler into an admitted image. Native runner image
 updates must also supply the reviewed PowerShell version so MCP fixtures run.
 
-GitHub reported both `vigil1-agent-hub-1` and `vigil1-agent-hub-2` online on
-2026-10-14. CI run 38596199748 actually executed cloud tests, unit tests,
-benchmark compilation and the Linux x64 release build there. Their labels
-omit `docker` and `windows-cross`. The dedicated account uses rootless Podman,
-with the source units in vigil-utils `ci-runners/vigil1`; installing a rootful
-Docker daemon can affect fleet forwarding and requires separate admission.
-Preserve the runner account, per-instance volumes and supervisor constraints
-when replacing an idle runner image. Windows cross validation stays on the
-qualified ASUS lane until a vigil1 fixture/network/image receipt is accepted.
+The [Work hub runbook](work-hub-runbook.md) records the current authority.
+Check GitHub runner registrations and busy state before dispatch. The
+[fleet doctor](../scripts/test-agent-bus-fleet.ps1) checks a separate set of
+bus endpoints. A successful bus check does not qualify a runner.
 
 ## Runner registration
 
@@ -394,19 +387,11 @@ command -v cargo sccache
 sccache --show-stats
 ```
 
-ARM64 jobs intentionally target the default `ARM64` label. A Spark registered
-without that label will not receive work and should be repaired at the runner,
-not worked around with an ambiguous workflow target.
+Enable ARM64 jobs only after a current worker passes the native and container
+checks. Keep the capability disabled when no eligible runner is registered.
+Use the [MS01 carrier](../config/fleet/minisforum-ms01-agenthub/README.md)
+for its rootless socket and image requirements. Confirm a runner is idle
+and preserve its registration, volumes and supervisor state before replacement.
 
-Only runners assigned Docker jobs need Docker access. The repository's
-containerized ASUS runner mounts the host Docker CLI and socket and carries the
-explicit `docker` label for x86-64 validation. Spark runners provide native
-ARM64 Docker coverage. The Windows runner does not service Linux Docker jobs.
-Use `scripts/restart-asus-agenthub-runner.sh` for replacement; it refuses to
-interrupt a busy runner, removes an idle stale registration, initializes volume
-ownership, and verifies that the listener process retains the socket group.
-
-Trusted branch CI compiles every Criterion target but does not run full
-performance sampling on each push. Run benchmarks intentionally on an idle
-ASUS runner (or a dedicated manual workflow) so sampling does not serialize
-unrelated format, lint, integration, and smoke jobs.
+Trusted branch CI compiles the Criterion targets. Schedule performance
+sampling separately on an idle, qualified worker.

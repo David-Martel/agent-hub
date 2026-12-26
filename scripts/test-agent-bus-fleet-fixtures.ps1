@@ -398,7 +398,29 @@ foreach ($hardCodedPath in @('$HOME/.local/bin/agent-bus', '$HOME/.config/agent-
     catch { if ($_.Exception.Message -ne 'Unsafe Windows fleet path') { throw }; $refused = $true }
     if (-not $refused) { throw 'Encoded payload accepted an unsafe Windows path' }
 
-    Write-Output "Fleet doctor fixtures passed, including ordered routes and Windows SSH safety."
+    # Protects the fleet doctor from old inventory exports. Detects a retired machine in
+    # any routing field. Needs only synthetic JSON and -SkipLive. See the preflight
+    # validation loop in test-agent-bus-fleet.ps1, before Invoke-RemoteFleetCommand.
+    $roster = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'config/fleet/agent-bus-fleet-v1.json') | ConvertFrom-Json
+    if ($roster.authority_machine -cne 'dtm-work') { throw 'Expected the current Work authority.' }
+    $windowsMachine.cli_path = 'C:/tools/agent-bus.exe'
+    foreach ($case in @(
+        @{ field = 'id'; value = 'vigil2' },
+        @{ field = 'ssh_host'; value = 'FLEET-AsusPro13.site.invalid' },
+        @{ field = 'ssh_host_key_alias'; value = 'spark-3066-ll' },
+        @{ field = 'client_server_url'; value = 'http://vigil-nas.invalid:8400' }
+    )) {
+        $candidate = $windowsManifest | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+        $candidate.machines[1].($case.field) = $case.value
+        $candidate | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $windowsManifestPath -Encoding utf8
+        $refused = $false
+        try { & $doctor -ManifestPath $windowsManifestPath -SkipLive -Strict | Out-Null }
+        catch { if ($_.Exception.Message -ne 'Retired machine in fleet manifest.') { throw }; $refused = $true }
+        if (-not $refused) { throw "Retired target accepted in $($case.field)." }
+    }
+    $windowsManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $windowsManifestPath -Encoding utf8
+    & $doctor -ManifestPath $windowsManifestPath -SkipLive -Strict | Out-Null
+    Write-Output "Fleet doctor fixtures passed, including retired target rejection, ordered routes and Windows SSH safety."
 }
 finally {
     $resolvedFixture = (Resolve-Path -LiteralPath $fixtureRoot).Path
