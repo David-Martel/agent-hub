@@ -43,8 +43,8 @@ Every bearer token in `AGENT_BUS_TOKENS` maps to `{agent, host?, role, hub?}`
   Malformed entries (missing `hub` for a `hub`-role token) are rejected at
   token-map parse time, fail closed.
 - **`operator`** — may also vouch for any agent value. Required for
-  `PUT .../resolve` (validation followed by the on-site-authority refusal) and
-  `GET /sync/stats`.
+  `PUT .../resolve` (validation followed by the on-site-authority refusal),
+  `GET /sync/stats` and [retained presence export](#retained-presence-export).
 
 The `AGENT_BUS_AUTH_TOKEN` shared-token fallback is disabled unless
 `AGENT_BUS_DEV_ALLOW_SHARED_TOKEN=1` is ALSO set, and always resolves to role
@@ -143,6 +143,7 @@ alone means any role.
 | PUT | `/presence/:agent` | bearer (agent bound) | `http_presence_set_handler` -> `set_presence` | `{status?, session_id?, capabilities?, ttl_seconds?, metadata?}` +#79 `network_context?` | `Presence` |
 | GET | `/presence` | bearer | `http_presence_list_handler` -> `ops_list_presence` | — | `Presence[]` (live only) |
 | GET | `/presence/history` | bearer | `http_presence_history_handler` -> `list_presence_history_postgres` | query: agent, since, limit | `Presence[]` |
+| GET | `/presence/history/export` | **operator** | cloud-only retained history | query: after_seq, through_seq, limit | `{through_seq, total_count, next_after_seq, has_more, events[]}` |
 | GET | `/notifications/:agent_id` | bearer | `http_notifications_handler` -> `list_notifications[_since_id]` (approximated — see below) | query: since_id, history | `Notification[]` |
 | GET | `/pending-acks` | bearer | `http_pending_acks_handler` -> `ops_list_pending_acks` | query: agent | `PendingAck[]` |
 | POST | `/channels/arbitrate/:resource` | bearer (agent bound) | `http_claim_handler` -> `claim_resource_with_options` | `{agent, priority_argument?, mode?, namespace?, scope_kind?, scope_path?, repo_scopes?, thread_id?, lease_ttl_seconds?, scope?}` | JSON 409: on-site authority; no Cloud mutation |
@@ -155,6 +156,34 @@ alone means any role.
 | GET | `/sync/pull` | **hub or operator** | new, agent-hub#79/#82 | query: since, exclude_origin, limit | `{messages[], next_cursor, has_more}` |
 | POST | `/sync/push-presence` | **hub** | new, agent-hub#82 | `{origin_hub?, origin_host?, events: [...]}` (<=500) | `{accepted: int, duplicates: int, rejected: [...]}` |
 | GET | `/sync/stats` | **operator** | new, agent-hub#82 | — | `{messages: [{origin_hub, count}], presence: [{origin_hub, count}]}` |
+
+### Retained presence export
+
+Use the [operator route](src/index.ts) to stage a complete copy of the
+[retained presence log](src/do-buslog.ts). This read has no time cutoff.
+Use an operator bearer in the Authorization header and keep response bodies
+out of logs. Responses carry `Cache-Control: no-store`.
+
+1. Start with `GET /presence/history/export?after_seq=0&limit=50`. Save
+   `through_seq` and `total_count` from the first response. The count covers
+   all retained rows through that sequence, including any before the cursor.
+2. While `has_more` is true, pass the same `through_seq` and set `after_seq`
+   to `next_after_seq`. Each page returns increasing cloud sequences in
+   `(after_seq, through_seq]`. Omitting `through_seq` starts a fresh snapshot.
+   The limit defaults to 50 and accepts 1–200. Unknown or repeated parameters
+   return HTTP 400. Pages can end early when
+   capabilities and metadata together reach 4 MiB.
+3. Verify unique sequences and reconcile the staged row count before import.
+   The upper bound excludes later arrivals. Retention can still remove older
+   events. Restart the full export if the count changes or fails to reconcile.
+   Gaps in sequence numbers are valid.
+
+Each event includes `seq`, agent, status, protocol version, event and ingest
+timestamps, session ID, capabilities, metadata, TTL, network context and
+origin hub and ID. The export preserves stored values. Direct writes lack an
+origin ID and synced writes currently store a null network context. The
+[ingest validator](src/validation.ts) normalizes synced timestamps to
+millisecond precision. See [pagination and access tests](test/presence.test.ts).
 
 ### Deferred (out of the agent-hub#79 cloud subset — return `501`, not `404`)
 

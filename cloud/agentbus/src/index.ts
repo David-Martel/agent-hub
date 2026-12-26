@@ -625,6 +625,36 @@ app.get("/presence/history", async (c) => {
   });
 });
 
+// A bad cursor must fail the export, never silently clamp or restart it.
+app.get("/presence/history/export", async (c) => {
+  return guarded(async () => {
+    requireRole(c.get("identity"), "operator");
+    const params = new URL(c.req.url).searchParams;
+    for (const key of params.keys()) {
+      if (!["after_seq", "through_seq", "limit"].includes(key)) {
+        throw new ValidationError("only after_seq, through_seq and limit are supported");
+      }
+    }
+    const cursor = (name: string): number | undefined => {
+      const values = params.getAll(name);
+      if (!values.length) return undefined;
+      const raw = values[0]!;
+      if (values.length !== 1 || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        throw new ValidationError(`${name} must be a single non-negative safe integer`);
+      }
+      return Number(raw);
+    };
+    const after = cursor("after_seq") ?? 0;
+    const through = cursor("through_seq");
+    const limit = cursor("limit") ?? DEFAULT_LIMIT;
+    if (limit < 1 || limit > 200) throw new ValidationError("limit must be between 1 and 200");
+    const page = await busLogStub(c.env).exportPresenceHistory(after, through, limit);
+    if (page === undefined) return errorResponse(500, "internal error");
+    if (!page) throw new ValidationError("expected after_seq <= through_seq <= latest presence sequence");
+    return page;
+  });
+});
+
 // --- GET /notifications/:agent_id (inbox), GET /pending-acks -------------------
 
 app.get("/notifications/:agent_id", async (c) => {
