@@ -161,6 +161,52 @@
   },
   "reviews": [
     {
+      "selector": "crates/agent-bus-core/src/channels.rs::tests::claim_listing_skips_scan_only_for_exact_resources",
+      "reviewer": "codex-p1gen9-fleetperf",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": "24d325e7b21131ddef7b09475d63fe10f2200090",
+      "reviewed_tree": "078e3b92da863b3ce6bbceafd289294b801a53ea",
+      "scope": "Independent source review on the exact diff from 521da56. The author ran the tests in disposable containers.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "929df64b6b76115f8c554c60fc039ab099ee0c963ce07a527bba49779a97ef79",
+        "hash_scope": "whole normalized Rust module including fixtures and rationale"
+      },
+      "code_under_test": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "929df64b6b76115f8c554c60fc039ab099ee0c963ce07a527bba49779a97ef79"
+      },
+      "relevance": "An exact resource lookup has a known Redis key. Scanning unrelated keys delays other clients.",
+      "coverage": "Before selecting the exact key, the injected scan callback panicked on a mixed-separator resource. The direct path now returns one normalized key. An unfiltered call must receive the scan sentinel.",
+      "breaking_behavior": "Weakening this guard would permit whole-keyspace scans on exact reads or empty listings when no filter is supplied."
+    },
+    {
+      "selector": "crates/agent-bus-core/src/channels.rs::tests::claim_listing_preserves_exact_resource_status_and_release",
+      "reviewer": "codex-p1gen9-fleetperf",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": "24d325e7b21131ddef7b09475d63fe10f2200090",
+      "reviewed_tree": "078e3b92da863b3ce6bbceafd289294b801a53ea",
+      "scope": "Independent source review on the exact diff from 521da56. The author ran the tests in disposable containers.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "929df64b6b76115f8c554c60fc039ab099ee0c963ce07a527bba49779a97ef79",
+        "hash_scope": "whole normalized Rust module including fixtures and rationale"
+      },
+      "code_under_test": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "929df64b6b76115f8c554c60fc039ab099ee0c963ce07a527bba49779a97ef79"
+      },
+      "relevance": "A resource alias can resolve to the same Redis hash. Exact equality and lease status must still be checked.",
+      "coverage": "Two distinct 300-second leases appear in timestamp order. A different suffix, the same key with a different separator and the wrong status are excluded. Both leases are released independently. One SCAN was recorded across the fixture including the unfiltered call.",
+      "breaking_behavior": "Dropping the alias or release checks could admit a different resource or expose a released lease. The fixture covers explicit lease durations used by the CLI."
+    },
+    {
       "selector": "crates/agent-bus-core/tests/cloud_sync_backend.rs::claim_renewal_rejects_absent_lease_without_creating_ownership",
       "reviewer": "codex-gen9-managed-migration",
       "reviewer_type": "independent_agent",
