@@ -200,8 +200,14 @@ remains available for a job that needs it.
 The required `CLI And HTTP Smoke` job runs on the same lane and downloads the
 artifacts from the successful `Windows Build And Unit Tests` job. Its owned
 Redis/PostgreSQL fixtures require a local Linux Docker engine on the runner. The
-smoke gate continues to fail on unavailable fixtures or a runtime revision
-mismatch.
+[fixture harness](../scripts/ci/isolated-services.py) retries once when
+RootlessKit reports that the automatically chosen IPv4 loopback port is
+already in use during Docker start. It removes the failed container and its
+volumes by captured ID before allocating a new container. The [offline
+controls](../scripts/ci/test_isolated_services.py) check that cleanup errors,
+unsafe ports, shared runner namespaces and unrelated failures never trigger
+a retry. The smoke gate still fails on unavailable fixtures or a runtime
+revision mismatch.
 
 Wine HTTP smoke uses `isolated-services.py smoke --wine` with an exclusive fresh
 prefix per invocation. Its Unix launcher PID is separate from the Windows guest
