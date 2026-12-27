@@ -156,6 +156,7 @@ pwsh -NoLogo -NoProfile -File scripts\install-mcp-clients.ps1 -DryRun
 
 - Lease-backed claims now support `--mode shared|shared_namespaced|exclusive`, `--namespace`, `--scope-kind`, `--scope-path`, `--repo-scope`, `--thread-id`, and `--lease-ttl-seconds`.
 - Use `renew-claim` for long-running work and `release-claim` when the resource is free again. Expired claims are pruned automatically.
+- [Native and decoded claim options](crates/agent-bus-core/src/channels.rs) default to a one-hour lease. Redis rounds the remaining storage lifetime up to whole seconds. The logical expiry timestamp still controls ownership, and an outbox replay cannot grant a lease after its deadline.
 - Use `knock` for urgent direct attention when a peer should check the bus immediately. Knocks are durable direct notifications, not transient terminal-only pings.
 - The HTTP service now bridges Redis Pub/Sub back into `/events/{agent}` delivery, so direct messages and knocks posted by other processes can still wake active SSE listeners.
 

@@ -226,7 +226,7 @@ fn default_claim_ttl_secs() -> u64 {
 }
 
 /// Optional lease/coordination metadata carried alongside a claim.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimOptions {
     #[serde(default = "default_lease_mode")]
     pub mode: ResourceLeaseMode,
@@ -254,6 +254,22 @@ pub struct ClaimOptions {
     /// wire or tool schema.
     #[serde(skip)]
     pub deadline_ms: Option<u64>,
+}
+
+impl Default for ClaimOptions {
+    fn default() -> Self {
+        Self {
+            mode: default_lease_mode(),
+            namespace: None,
+            scope_kind: None,
+            scope_path: None,
+            repo_scopes: Vec::new(),
+            thread_id: None,
+            lease_ttl_seconds: default_claim_ttl_secs(),
+            scope: None,
+            deadline_ms: None,
+        }
+    }
 }
 
 /// An ownership claim for a resource (file, directory, etc.).
@@ -567,7 +583,10 @@ fn claims_hash_ttl_seconds(claims: &[OwnershipClaim], now: DateTime<Utc>) -> u64
         .iter()
         .filter_map(|claim| claim.expires_at.as_deref().and_then(parse_timestamp))
         .filter(|expiry| *expiry > now)
-        .filter_map(|expiry| u64::try_from((expiry - now).num_seconds()).ok())
+        // Redis EXPIRE accepts whole seconds. Keep the hash until its last
+        // lease ends, while claim_expired still checks the exact timestamp.
+        .filter_map(|expiry| (expiry - now).to_std().ok())
+        .map(|ttl| ttl.as_secs() + u64::from(ttl.subsec_nanos() != 0))
         .max()
         .unwrap_or(1)
 }
@@ -646,9 +665,7 @@ fn persist_claims_before_deadline(
     let written: i64 = redis::Script::new(PERSIST_CLAIMS_BEFORE_DEADLINE)
         .key(key)
         .arg(deadline_ms)
-        // A lease capped under a second away would give EXPIRE 0, which deletes
-        // the hash at once; the ordinary path never computes less than 1.
-        .arg(claims_hash_ttl_seconds(claims, now).max(1))
+        .arg(claims_hash_ttl_seconds(claims, now))
         .arg(pairs)
         .invoke(conn)
         .map_err(|e| {
@@ -3636,6 +3653,93 @@ mod tests {
         let claim: OwnershipClaim =
             serde_json::from_str(json).expect("should deserialize without scope field");
         assert_eq!(claim.scope, ResourceScope::Repo);
+    }
+
+    // Protects: the same one-hour default on native and decoded claim requests.
+    // Detects: a zero-initialized TTL or a change to another default field.
+    // Needs: no services. Breadcrumb: crates/agent-bus-core/src/channels.rs::ClaimOptions.
+    #[test]
+    fn claim_lease_defaults_agree_with_empty_wire_options() {
+        let native = ClaimOptions::default();
+        let decoded: ClaimOptions = serde_json::from_str("{}").expect("empty options");
+        assert_eq!(decoded.lease_ttl_seconds, 3600);
+        assert_eq!(native.lease_ttl_seconds, decoded.lease_ttl_seconds);
+        assert_eq!(
+            serde_json::to_value(native).unwrap(),
+            serde_json::to_value(decoded).unwrap()
+        );
+    }
+
+    // Protects: positive lease fractions survive Redis EXPIRE until logical expiry.
+    // Detects: rounding down to zero, adding a second to whole TTLs or extending a replay.
+    // Needs: fixed clock only. Breadcrumb: crates/agent-bus-core/src/channels.rs::claims_hash_ttl_seconds.
+    #[test]
+    fn claim_lease_storage_rounds_up_only_the_positive_fraction() {
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 123_456_789).unwrap();
+        let mut claim = make_claim("fixture", "short-lease", ClaimStatus::Granted);
+        let ttl =
+            |claim: &OwnershipClaim, at| claims_hash_ttl_seconds(std::slice::from_ref(claim), at);
+
+        // Wire timestamps have microsecond precision. This lease has 999,999,211 ns left.
+        claim.expires_at = Some(compute_expiry(now, 1));
+        assert_eq!(ttl(&claim, now), 1);
+        claim.expires_at = Some(compute_expiry(now, 300));
+        assert_eq!(ttl(&claim, now), 300);
+        let whole = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        claim.expires_at = Some(compute_expiry(whole, 2));
+        assert_eq!(ttl(&claim, whole), 2);
+
+        let deadline = whole + chrono::TimeDelta::milliseconds(500);
+        let options = ClaimOptions {
+            lease_ttl_seconds: 60,
+            deadline_ms: Some(u64::try_from(deadline.timestamp_millis()).unwrap()),
+            ..ClaimOptions::default()
+        };
+        claim.expires_at = Some(lease_expiry(now, &options));
+        assert_eq!(claim.expires_at, Some(format_timestamp(deadline)));
+        assert_eq!(ttl(&claim, now), 1);
+        assert!(!claim_expired(&claim, now));
+        assert!(claim_expired(&claim, deadline));
+    }
+
+    // Protects: a default grant remains immediately readable and expired leases cannot be released.
+    // Detects: immediate key deletion and stale ownership surviving inside a retained hash.
+    // Needs: disposable Redis and test backend URLs. Breadcrumb: crates/agent-bus-core/src/channels.rs::claim_resource.
+    #[ignore = "backend test: needs AGENT_BUS_TEST_REDIS_URL + AGENT_BUS_TEST_DATABASE_URL"]
+    #[test]
+    fn claim_lease_default_grant_survives_and_expired_release_is_rejected() {
+        let settings = crate::test_support::backend_settings();
+        let resource = format!("lease-default:{}", Uuid::new_v4());
+        let agent = "fixture";
+        let mut claim = claim_resource(&settings, &resource, agent, "fixture").expect("grant");
+        assert_eq!(claim.status, ClaimStatus::Granted);
+        let key = claims_key(&resource);
+        let mut conn = connect(&settings).expect("disposable Redis");
+        let active = load_active_claims(&mut conn, &key).expect("read grant");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].agent, agent);
+        assert_eq!(active[0].lease_ttl_seconds, 3600);
+        assert_eq!(active[0].expires_at, claim.expires_at);
+
+        // Retain the hash and move only the logical expiry into the past.
+        claim.expires_at = Some(format_timestamp(Utc::now() - chrono::TimeDelta::seconds(1)));
+        let added = redis::cmd("HSET")
+            .arg(&key)
+            .arg(agent)
+            .arg(serde_json::to_string(&claim).unwrap())
+            .query::<usize>(&mut conn)
+            .expect("expire the existing grant");
+        assert_eq!(added, 0);
+        assert!(matches!(
+            release_claim(&settings, &resource, agent),
+            Err(crate::error::AgentBusError::InvalidParams(_))
+        ));
+        assert!(
+            !redis::cmd("EXISTS")
+                .arg(&key)
+                .query::<bool>(&mut conn)
+                .unwrap()
+        );
     }
 
     #[test]
