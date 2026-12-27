@@ -2001,6 +2001,91 @@
       "additional_coverage_boundary": "Native real popup delivery, scheduled wrapper exit propagation, overlapping watchdog processes and tunnel restoration remain unqualified."
     },
     {
+      "selector": "crates/agent-bus-core/src/channels.rs::tests::claim_lease_defaults_agree_with_empty_wire_options",
+      "reviewer": "codex-p1gen9-fleetperf",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": "d6071920493f4b4d396a62c8da08573b4f5ee284",
+      "reviewed_tree": "17f9fbf5050d45c69a28348546fdb822e6d5715f",
+      "scope": "Independent source review. The author ran the tests in disposable containers.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "bd6424295f39d00c9814cb09e92fda52607c7a0350799c93bada89650a283b41",
+        "hash_scope": "Normalized physical lines from the Protects comment through the named test closing brace, including the terminal LF."
+      },
+      "code_under_test": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "e1f6f834d38429b32146a27ff74ccb184e3640324682d30f78e9b468e6eef647",
+        "first_line": 1,
+        "last_line": 1634,
+        "hash_scope": "Normalized file start through claim_resource_with_options inclusive, including the terminal LF."
+      },
+      "relevance": "Native and deserialized options must give a newly granted lease the same lifetime.",
+      "coverage": "The derived Rust default returned zero against 3600 for empty wire options. Native TTL and serialized defaults now agree.",
+      "breaking_behavior": "Accepting a different native TTL could make an apparently successful claim unusable."
+    },
+    {
+      "selector": "crates/agent-bus-core/src/channels.rs::tests::claim_lease_storage_rounds_up_only_the_positive_fraction",
+      "reviewer": "codex-p1gen9-fleetperf",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": "d6071920493f4b4d396a62c8da08573b4f5ee284",
+      "reviewed_tree": "17f9fbf5050d45c69a28348546fdb822e6d5715f",
+      "scope": "Independent source review. The author ran the tests in disposable containers.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "0c8d6a03885b5c47f8a6859dc6f2ab31cfdaa801b7c547b8e1e9847667e8b719",
+        "hash_scope": "Normalized physical lines from the Protects comment through the named test closing brace, including the terminal LF."
+      },
+      "code_under_test": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "e1f6f834d38429b32146a27ff74ccb184e3640324682d30f78e9b468e6eef647",
+        "first_line": 1,
+        "last_line": 1634,
+        "hash_scope": "Normalized file start through claim_resource_with_options inclusive, including the terminal LF."
+      },
+      "relevance": "Redis storage must cover the remaining lease duration without changing logical ownership.",
+      "coverage": "The old conversion produced zero seconds for a one-second lease at a sub-microsecond clock offset. Checks cover 300 seconds, an exact two seconds and a deadline less than one second away.",
+      "breaking_behavior": "Rounding down can delete a live grant. Relaxing the deadline check could extend a replay."
+    },
+    {
+      "selector": "crates/agent-bus-core/src/channels.rs::tests::claim_lease_default_grant_survives_and_expired_release_is_rejected",
+      "reviewer": "codex-p1gen9-fleetperf",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": "d6071920493f4b4d396a62c8da08573b4f5ee284",
+      "reviewed_tree": "17f9fbf5050d45c69a28348546fdb822e6d5715f",
+      "scope": "Independent source review. The author ran the tests in disposable containers.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "be91d3a86a5a38ec91d99d704a4687ca66cd2364f73eb6ceae030a3f15d01afc",
+        "hash_scope": "Normalized physical lines from the Protects comment through the named test closing brace, including the terminal LF."
+      },
+      "code_under_test": {
+        "path": "crates/agent-bus-core/src/channels.rs",
+        "sha256": "e1f6f834d38429b32146a27ff74ccb184e3640324682d30f78e9b468e6eef647",
+        "first_line": 1,
+        "last_line": 1634,
+        "hash_scope": "Normalized file start through claim_resource_with_options inclusive, including the terminal LF."
+      },
+      "shared_sources": [
+        {
+          "path": "crates/agent-bus-core/src/channels.rs",
+          "sha256": "3947b21f0aea61d342012a91954e8aeb96e907b7965dad16eca42917c522bb41",
+          "hash_scope": "Normalized release_claim function from pub fn through the closing brace and terminal LF."
+        }
+      ],
+      "relevance": "A successful native grant must be readable immediately and an expired grant must be rejected.",
+      "coverage": "Disposable Redis returned zero active rows before the fix. After the fix a granted lease survives, an update to the existing hash backdates its logical expiry and release rejects and prunes it.",
+      "breaking_behavior": "A weaker assertion could admit a missing grant or stale ownership inside retained storage."
+    },
+    {
       "selector": "scripts/test-agent-bus-watchdog-fixtures.ps1::assessment_absent_health_is_unreachable",
       "reviewer": "closeout_evidence",
       "reviewer_type": "independent_agent",
