@@ -4,6 +4,8 @@ Set-StrictMode -Version Latest
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "rust-build-common.ps1")
 . (Join-Path $PSScriptRoot "cache-preflight.ps1")
 $cachePolicy = Get-Content -LiteralPath (Join-Path $PSScriptRoot "windows-cache-policy.json") -Raw | ConvertFrom-Json
+# A second runner on the same computer sets AGENT_HUB_CI_CACHE_PORT in its .env. See docs/fleet-build-runners.md.
+$cachePolicy.server_port = Resolve-AgentBusCachePort -Policy $cachePolicy -RunnerPort $env:AGENT_HUB_CI_CACHE_PORT
 
 $cacheRoot = if ($env:AGENT_HUB_CI_CACHE_ROOT) {
     $env:AGENT_HUB_CI_CACHE_ROOT
