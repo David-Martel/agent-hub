@@ -1616,17 +1616,7 @@ pub fn claim_resource_with_options(
     Ok(claim)
 }
 
-/// List all ownership claims, optionally filtered by resource or status.
-///
-/// # Errors
-///
-/// Returns an error if the Redis SCAN or HGETALL commands fail.
-pub fn list_claims(
-    settings: &Settings,
-    resource_filter: Option<&str>,
-    status_filter: Option<&ClaimStatus>,
-) -> Result<Vec<OwnershipClaim>> {
-    let mut conn = connect(settings)?;
+fn scan_claim_keys(conn: &mut redis::Connection) -> Result<Vec<String>> {
     let pattern = format!("{CLAIMS_PREFIX}*");
     let mut keys: Vec<String> = Vec::new();
     let mut cursor: u64 = 0;
@@ -1637,7 +1627,7 @@ pub fn list_claims(
             .arg(&pattern)
             .arg("COUNT")
             .arg(100)
-            .query(&mut conn)
+            .query(conn)
             .map_err(|e| {
                 crate::error::AgentBusError::Internal(format!("SCAN claims keys failed: {e}"))
             })?;
@@ -1647,7 +1637,33 @@ pub fn list_claims(
             break;
         }
     }
+    Ok(keys)
+}
 
+fn claim_listing_keys(
+    resource_filter: Option<&str>,
+    scan: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<Vec<String>> {
+    match resource_filter {
+        Some(resource) => Ok(vec![claims_key(resource)]),
+        None => scan(),
+    }
+}
+
+/// List active claims using the resource key for exact reads.
+///
+/// The key normalizes separators, so keep the literal resource check below.
+///
+/// # Errors
+///
+/// Returns an error if the Redis SCAN or HGETALL commands fail.
+pub fn list_claims(
+    settings: &Settings,
+    resource_filter: Option<&str>,
+    status_filter: Option<&ClaimStatus>,
+) -> Result<Vec<OwnershipClaim>> {
+    let mut conn = connect(settings)?;
+    let keys = claim_listing_keys(resource_filter, || scan_claim_keys(&mut conn))?;
     let mut claims: Vec<OwnershipClaim> = Vec::new();
     for key in &keys {
         for claim in load_active_claims(&mut conn, key)? {
@@ -2452,6 +2468,75 @@ mod tests {
     // -----------------------------------------------------------------------
     // 5. Claims key helpers (no Redis)
     // -----------------------------------------------------------------------
+
+    // Protects: exact resource reads use one legacy key even with path separators.
+    // Detects: scanning the whole keyspace or bypassing the unfiltered scan.
+    // Needs: no services. Breadcrumb: crates/agent-bus-core/src/channels.rs::claim_listing_keys.
+    #[test]
+    fn claim_listing_skips_scan_only_for_exact_resources() {
+        let keys = claim_listing_keys(Some(r"repo:example:branch:fix\read/pages"), || {
+            panic!("exact claim lookup must not scan")
+        })
+        .expect("exact key");
+        assert_eq!(keys, ["bus:claims:repo:example:branch:fix/read/pages"]);
+
+        let all = claim_listing_keys(None, || Ok(vec!["scan-result".to_owned()]))
+            .expect("unfiltered listing");
+        assert_eq!(all, ["scan-result"]);
+    }
+
+    // Protects: only active leases matching the literal resource and status appear.
+    // Detects: separator aliases leaking through, a dropped filter or a stale lease.
+    // Needs: disposable backend URLs. Breadcrumb: crates/agent-bus-core/src/channels.rs::list_claims.
+    #[ignore = "backend test: needs AGENT_BUS_TEST_REDIS_URL + AGENT_BUS_TEST_DATABASE_URL"]
+    #[test]
+    fn claim_listing_preserves_exact_resource_status_and_release() {
+        let settings = crate::test_support::backend_settings();
+        let resource = format!("repo:example:branch:fix/{}", Uuid::new_v4());
+        let agent = "fixture-owner";
+        let other = format!("{resource}-second");
+        let options = ClaimOptions {
+            lease_ttl_seconds: 300,
+            ..ClaimOptions::default()
+        };
+        let grant = |name| {
+            claim_resource_with_options(&settings, name, agent, "fixture", &options).expect("grant")
+        };
+        let claim = grant(&resource);
+        let second = grant(&other);
+        assert_eq!(second.status, ClaimStatus::Granted);
+        assert_eq!(claim.status, ClaimStatus::Granted);
+        let read = |name: &str, status| list_claims(&settings, Some(name), status).expect("claims");
+
+        let exact = read(&resource, Some(&ClaimStatus::Granted));
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].resource, resource);
+        assert_eq!(exact[0].agent, agent);
+        assert_eq!(exact[0].expires_at, claim.expires_at);
+        assert!(read(&format!("{resource}-other"), None).is_empty());
+        let alias = resource.replace('/', r"\");
+        assert_eq!(claims_key(&alias), claims_key(&resource));
+        assert!(read(&alias, None).is_empty());
+        assert!(read(&resource, Some(&ClaimStatus::Contested)).is_empty());
+        let all = list_claims(&settings, None, None).expect("all claims");
+        let ours: Vec<_> = all
+            .iter()
+            .filter(|entry| {
+                entry.agent == agent && (entry.resource == resource || entry.resource == other)
+            })
+            .map(|entry| entry.resource.as_str())
+            .collect();
+        assert_eq!(ours, [resource.as_str(), other.as_str()]);
+        assert!(
+            all.windows(2)
+                .all(|pair| pair[0].timestamp <= pair[1].timestamp)
+        );
+        release_claim(&settings, &resource, agent).expect("release");
+        assert!(read(&resource, None).is_empty());
+        assert_eq!(read(&other, None).len(), 1);
+        release_claim(&settings, &other, agent).expect("release second");
+        assert!(read(&other, None).is_empty());
+    }
 
     #[test]
     fn claims_key_normalises_backslash() {
