@@ -24,25 +24,18 @@ Deployment must use one reviewed main revision, preserve the previous binaries
 and configuration, and verify downloaded artifact hashes and embedded revision
 for CLI, HTTP and MCP separately. A hash proves byte identity, not health.
 
-The initial read-only discovery found ASUS and both Sparks running revision
-a0dea9d; Carbon CLI reported 3007fcd. These are historical observations, not
-current installation receipts. ASUS is the authority and its HTTP service runs in
-the user systemd scope. Carbon uses an SSH forward on localhost:18480 and has
-no AgentHub Windows service. Existing active agents and locked publication
-checkouts remain protected.
+The [desired inventory](../config/fleet/agent-bus-fleet-v1.json) identifies
+[dtm-work](work-hub-runbook.md) as the Windows authority. The doctor checks
+the user CLI configuration and AgentHub service state. Service credentials
+remain separate. The inventory revision is a qualification pin, and the
+observations below describe earlier deployments only.
 
-For each target, capture CLI route/authority/identity, MCP initialize, tools/list
-and bus_health from a fresh process, and a scoped nonce send/read round trip.
-For ASUS also verify service process identity, maintenance state and database
-readiness. Ordinary QA uses disposable or closed-port backends; installed
-acceptance uses the explicitly owned nonce scope.
-
-config/fleet/agent-bus-fleet-v1.json now binds the qualified immutable shipping
-revision and records Carbon client metadata. It is desired-state documentation,
-not an execution receipt. Separate actual read-only fleet doctor qualification
-passes all 64 checks across ASUS, P1, Carbon and both Sparks, with no failed,
-skipped or warning checks.
-Keep the local Windows maintenance island out of client candidate lists.
+Use `pwsh -NoProfile -File scripts/test-agent-bus-fleet-fixtures.ps1` to check
+the [doctor](../scripts/test-agent-bus-fleet.ps1) offline. It rejects retired
+labels in machine IDs, SSH targets, host key aliases and client URLs before
+any probe. The fixture includes a valid roster control. For actual deployment
+acceptance, separately verify the CLI route and hub identity, MCP initialization,
+tool list and bus health, plus a scoped nonce round trip.
 
 The fleet doctor accepts both hexadecimal/date and Git-describe provenance,
 comparing the complete reported revision token with ExpectedBuildRevision;

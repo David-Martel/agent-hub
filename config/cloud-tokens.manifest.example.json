@@ -26,10 +26,10 @@
   "revocation": null,
   "identities": [
     {
-      "id": "hub-asuspro13-sync",
+      "id": "hub-dtm-work-sync",
       "role": "hub",
-      "agent": "asuspro13-sync",
-      "hub": "asuspro13",
+      "agent": "dtm-work-sync",
+      "hub": "dtm-work",
       "purpose": "On-site hub push/pull sync client only"
     },
     {
