@@ -50,6 +50,30 @@ Describe 'hub-backup' {
         (Get-Content (Join-Path $script:Dest 'backup.log') -Raw) | Should -Match ' ok '
     }
 
+    It 'dumps the chosen databases and leaves out Redis when asked' {
+        $bin = New-FakeTools $script:Root -CheckExit 1
+        & $script:Script -Dest $script:Dest -PgBin $bin -RedisBin (Join-Path $script:Root 'missing') -Database 'one,two_2' -NoRedis
+        $run = @(Get-ChildItem $script:Dest -Directory)
+        $run.Count | Should -Be 1
+        @(Get-ChildItem $run[0].FullName | Sort-Object Name | ForEach-Object Name) | Should -Be @('one.dump', 'SHA256SUMS.txt', 'two_2.dump')
+        @(Get-Content (Join-Path $run[0].FullName 'SHA256SUMS.txt') | ForEach-Object { ($_ -split ' ')[0] }) | Should -Be @('one.dump', 'two_2.dump')
+    }
+
+    It 'publishes nothing when one of several databases fails, and names it' {
+        $bin = New-FakeTools $script:Root
+        # The database is the last argument of pg_dump.
+        $dump = Get-Content (Join-Path $bin 'pg_dump.cmd') -Raw
+        Set-Content (Join-Path $bin 'pg_dump.cmd') ($dump -replace '^@echo off', "@echo off`r`necho %* | findstr /e /c:`"two `" >nul && exit /b 7") -Encoding ascii
+        { & $script:Script -Dest $script:Dest -PgBin $bin -RedisBin $bin -Database 'one,two' } | Should -Throw '*pg_dump two exit 7*'
+        @(Get-ChildItem $script:Dest -Directory | Where-Object Name -NotMatch '^\.partial').Count | Should -Be 0
+    }
+
+    It 'refuses a database name that could be read as an option or a path' {
+        foreach ($name in '-Fc', 'a,', '..\x', 'a b') {
+            { & $script:Script -Dest $script:Dest -Database $name } | Should -Throw '*Database*'
+        }
+    }
+
     It 'leaves no dated folder when the snapshot check fails, and records the failure' {
         $bin = New-FakeTools $script:Root -CheckExit 1
         { & $script:Script -Dest $script:Dest -PgBin $bin -RedisBin $bin } | Should -Throw '*redis-check-rdb*'

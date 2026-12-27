@@ -24,6 +24,9 @@ keeping stderr visible.
 - [`packaging/hub-backup/hub-backup.ps1`](../packaging/hub-backup/hub-backup.ps1) runs daily as task
   `AgentHub-daily-backup` (SYSTEM) and writes to `R:\AgentHub-backups`. The deployed copy is
   `C:\ProgramData\AgentHub\hub-backup.ps1`.
+- A second task, `Databases-daily-backup`, runs the same script for databases that do not belong to the hub:
+  `-Dest R:\Database-backups -Database finance_warehouse,auricle_vault_rag -NoRedis -RetentionDays 7`. They came from
+  dtm-p1gen7 on 2026-12-27. Other computers reach them over SSH: `ssh -N -L 5433:127.0.0.1:5432 dtm-work`.
 - **Don't store anything on dtm-work's F: drive.** On 2026-11-04 it stored different bytes from those written: 2 of 2
   random 296 MB files read back wrong through an aligned uncached reader, while C: and R: matched hashes computed during
   the write. A 98 MB snapshot did survive there, so it doesn't corrupt every write. Both failed runs from that day are
