@@ -98,6 +98,22 @@ function Invoke-AgentBusCacheCommand {
     }
 }
 
+# Two runners on one computer run as different accounts with different cache folders, but a TCP port belongs to the whole
+# computer. On one shared port the second job would compile through the first runner's daemon, which cannot read its files.
+# 4226 (the owner's cache), 4232 (native Linux) and 4810 (CargoTools) stay out of reach.
+$script:AgentBusCachePorts = 4228, 4229, 4230
+
+function Resolve-AgentBusCachePort {
+    param($Policy, [AllowNull()][AllowEmptyString()][string]$RunnerPort)
+
+    if ([string]::IsNullOrEmpty($RunnerPort)) { return [int]$Policy.server_port }
+    $match = @($script:AgentBusCachePorts | Where-Object { [string]$_ -ceq $RunnerPort })
+    if ($match.Count -ne 1) {
+        throw "AGENT_HUB_CI_CACHE_PORT must be one of $($script:AgentBusCachePorts -join ', '), found '$RunnerPort'"
+    }
+    return [int]$match[0]
+}
+
 function Invoke-AgentBusCachePreflight {
     param(
         [string]$SccachePath, [string]$RustcPath, [string]$TargetDirectory, $Policy,
@@ -105,7 +121,7 @@ function Invoke-AgentBusCachePreflight {
     )
 
     if ($Policy.schema_version -ne 1 -or $Policy.version -cne '0.21.0' -or
-        $Policy.server_port -ne 4228 -or $Policy.command_timeout_seconds -lt 1 -or
+        $Policy.server_port -notin $script:AgentBusCachePorts -or $Policy.command_timeout_seconds -lt 1 -or
         $Policy.command_timeout_seconds -gt 60 -or $Policy.preflight_directory -cne 'cache-preflight') {
         throw 'Invalid dedicated Windows cache policy'
     }
