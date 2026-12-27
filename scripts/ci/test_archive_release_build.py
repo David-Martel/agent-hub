@@ -444,8 +444,9 @@ class WorkflowContractTests(unittest.TestCase):
 
         Detects: a workflow_dispatch run stalling in queued state because no
         registered runner carries local-build (2026-12-15 run 49507863674), or retired
-        local-build reappearing in ci.yml or .github/actionlint.yaml. Positive controls:
-        mutating runs-on back to local-build or re-adding local-build fails the check.
+        local-build reappearing in ci.yml or .github/actionlint.yaml. Also catches a
+        second build or Docker smoke on a build-only worker, or dropped validation.
+        Mutations remove each dependency, restore duplicate work or retire the role.
         Needs: .github/workflows/ci.yml and .github/actionlint.yaml (no runner).
         Breadcrumb: .github/workflows/ci.yml windows-native and .github/actionlint.yaml.
         """
@@ -456,11 +457,41 @@ class WorkflowContractTests(unittest.TestCase):
         )
 
         def valid(job: str, ci_text: str, lint_text: str) -> bool:
+            build = job_block(ci_text, "windows")
+            smoke = job_block(ci_text, "smoke-functional")
+
+            def mandatory_step(block: str, command: str) -> bool:
+                steps = [
+                    step for step in block.split("\n      - ")[1:] if command in step
+                ]
+                return len(steps) == 1 and not re.search(
+                    r"(?m)^        (if|continue-on-error):", steps[0]
+                )
+
             return (
                 "    name: Windows Native Validation (manual)\n" in job
                 and job.count("\n    runs-on:") == 1
                 and route in job
                 and trigger in job
+                and "\n  workflow_dispatch: {}\n" in ci_text
+                and "    needs: [windows, smoke-functional]\n" in job
+                and "$env:BUILD_RESULT -ne 'success' -or $env:SMOKE_RESULT -ne 'success'"
+                in job
+                and "cargo build" not in job
+                and "isolated-services.py" not in job
+                and "test-agent-client-config-validator.ps1" not in job
+                and "needs.windows.result" in job
+                and "needs.smoke-functional.result" in job
+                and mandatory_step(
+                    build, "cargo build --locked --release --workspace --bins"
+                )
+                and mandatory_step(
+                    build, "./scripts/test-agent-client-config-validator.ps1"
+                )
+                and "    needs: [windows]\n" in smoke
+                and "agent-hub-native-smoke]" in smoke
+                and mandatory_step(smoke, "Native artifact hash mismatch")
+                and mandatory_step(smoke, "isolated-services.py smoke")
                 and "local-build" not in ci_text
                 and "local-build" not in lint_text
             )
@@ -468,7 +499,7 @@ class WorkflowContractTests(unittest.TestCase):
         job = job_block(self.ci, "windows-native")
         self.assertTrue(
             valid(job, self.ci, actionlint),
-            "windows-native must use agent-hub-windows-build, not local-build",
+            "windows-native must reuse the validated Windows build and smoke jobs",
         )
         self.assertFalse(
             valid(
@@ -481,6 +512,46 @@ class WorkflowContractTests(unittest.TestCase):
                 actionlint,
             )
         )
+        for name in (
+            "Validate configured shipping native MCP executable",
+            "Native CLI and HTTP against owned disposable fixtures",
+        ):
+            changed = self.ci.replace(
+                f"- name: {name}\n", f"- name: {name}\n        if: false\n"
+            )
+            self.assertFalse(valid(job, changed, actionlint), name)
+        for partial in ("[windows]", "[smoke-functional]"):
+            self.assertFalse(
+                valid(
+                    job.replace("[windows, smoke-functional]", partial),
+                    self.ci,
+                    actionlint,
+                )
+            )
+        for duplicate in (
+            "cargo build",
+            "isolated-services.py smoke",
+            "test-agent-client-config-validator.ps1",
+        ):
+            self.assertFalse(
+                valid(job + f"      - run: {duplicate}\n", self.ci, actionlint)
+            )
+        for required in (
+            "cargo build --locked --release --workspace --bins",
+            "./scripts/test-agent-client-config-validator.ps1",
+            "workflow_dispatch: {}",
+            "-or $env:SMOKE_RESULT",
+            "needs.windows.result",
+            "needs.smoke-functional.result",
+            "agent-hub-native-smoke]",
+            "Native artifact hash mismatch",
+            "isolated-services.py smoke",
+        ):
+            changed = self.ci.replace(required, "")
+            self.assertFalse(
+                valid(job_block(changed, "windows-native"), changed, actionlint),
+                required,
+            )
         self.assertFalse(valid(job, self.ci + "\n# local-build\n", actionlint))
         self.assertFalse(valid(job, self.ci, actionlint + "    - local-build\n"))
 

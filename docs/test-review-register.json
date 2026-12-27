@@ -161,6 +161,78 @@
   },
   "reviews": [
     {
+      "selector": "scripts/ci/test_archive_release_build.py::WorkflowContractTests::test_windows_native_manual_job_uses_active_windows_build_role",
+      "reviewer": "codex-gen7-audit",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": null,
+      "reviewed_tree": "Working tree against 394d58df. Independent static review of the exact source hashes below.",
+      "scope": "Manual Windows report and mandatory build and smoke jobs.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "scripts/ci/test_archive_release_build.py",
+        "first_line": 441,
+        "last_line": 556,
+        "sha256": "450544315c7a201b314d4b0e60fff682c5b0b6e99f0eba097a115016acf0d7fd"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/ci.yml",
+        "sha256": "c6fc463da5c0ed87af8d86d56c4e994eeb3756865223a0f09dbccab289425236"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_archive_release_build.py",
+          "sha256": "64d85e5fa14030a02a288e375e0463c2f18c2965496d282784fc9bf218192f4b"
+        },
+        {
+          "path": ".github/actionlint.yaml",
+          "sha256": "e7119dcb3b4767b905e4b9c2caa39cfbeda74d74a5b55164cf383e504207a93a"
+        }
+      ],
+      "protections": "The build-only worker reports the validated MSVC artifact without needing Docker.",
+      "detects": "Duplicate compilation, missing dependencies, disabled MCP or smoke steps, retired placement and missing dispatch.",
+      "needs": "Checked-in workflow files and the service-free Python test suite.",
+      "breadcrumb": "The windows-native job in .github/workflows/ci.yml and the reviewed job inventory in .github/workflows/dependabot-automerge.yml.",
+      "coverage": "Failed on the prior workflow. Mutations remove each dependency, disable validation and restore duplicate work. The report accepted only one of 25 result pairs."
+    },
+    {
+      "selector": "scripts/ci/test_dependabot_admission.py::AdmissionTests::test_trusted_policy_inventory_matches_independent_producer_oracle",
+      "reviewer": "codex-gen7-audit",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": null,
+      "reviewed_tree": "Working tree against 394d58df. Independent static review of the exact source hashes below.",
+      "scope": "Exact producer identity and event-specific skip rules.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "scripts/ci/test_dependabot_admission.py",
+        "first_line": 468,
+        "last_line": 492,
+        "sha256": "83ea84f788018d4163bdd1ff274a099dd369e93ec69187829fc768159f8b70a5"
+      },
+      "code_under_test": {
+        "path": ".github/workflows/dependabot-automerge.yml",
+        "sha256": "569d7053ba0a7caef12bda99c2c15a5886efd1e2ea2abe55a9e9e559854742ee"
+      },
+      "shared_sources": [
+        {
+          "path": "scripts/ci/test_dependabot_admission.py",
+          "sha256": "b3b626381e9cf35568e216d113f54c8a924b9c0acd1bce4200eff002a6ad688c"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "sha256": "c6fc463da5c0ed87af8d86d56c4e994eeb3756865223a0f09dbccab289425236"
+        }
+      ],
+      "protections": "The 13 required jobs and both pull request skip predicates stay fixed.",
+      "detects": "Changed producer bytes, job inventory or manual and archive skip rules.",
+      "needs": "Checked-in workflow files and the service-free Python test suite.",
+      "breadcrumb": "The windows-native job in .github/workflows/ci.yml and the reviewed job inventory in .github/workflows/dependabot-automerge.yml.",
+      "coverage": "The stale producer digest failed admission. Independent comparison confirmed only three digest substitutions in each policy and oracle. The full suite passed with 21 skips."
+    },
+    {
       "selector": "crates/agent-bus-core/src/channels.rs::tests::claim_listing_skips_scan_only_for_exact_resources",
       "reviewer": "codex-p1gen9-fleetperf",
       "reviewer_type": "independent_agent",
