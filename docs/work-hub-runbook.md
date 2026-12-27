@@ -37,6 +37,11 @@ keeping stderr visible.
   state and owner steps.
 - asuspro13's frozen stores are archived at `R:\AgentHub-backups\asus-frozen-20261104`: 95,681 messages, restore-tested.
   Role definitions weren't captured, because `pg_dumpall` failed on authentication; hub data doesn't depend on them.
+- dtm-p1gen7's local hub on port 18400 was retired on 2026-12-27. PostgreSQL here has 18,862 of its messages, dated from
+  March 12 to December 27, with `origin_hub = 'dtm-p1gen7'`. Messages with the same content within one hour of one that
+  was already here were left out. They are not in the Redis stream, so `read` and cloud sync don't show them as new.
+  Its dumps, Redis file and service definition are at `R:\AgentHub-backups\gen7-frozen-20261227`. Presence records are
+  only there, because cloud sync pushes every new row of that table as current.
 
 ## Known difference between stores
 

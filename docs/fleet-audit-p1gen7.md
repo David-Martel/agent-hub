@@ -13,7 +13,7 @@
 | Hub build | `0.5.0 (a0dea9d… 2026-10-06)` | health `hub_build` / ASUS `~/.local/bin/agent-bus* --version` |
 | TCP `.2:8400` | OPEN | `Test-NetConnection` / curl health |
 | TCP `.79:8400` | CLOSED / timeout | same |
-| Local island `:18400` | OPEN (NSSM AgentHub) | maintenance only — **never** a `server_urls` candidate |
+| Local island `:18400` | Retired on 2026-12-27 | [history and archive](work-hub-runbook.md#backups) |
 | Tunnel port `:18480` | OPEN on loopback | tunnel helper target for umich/home-lan |
 | Warp MCP `bus_health` (both servers) | remote ASUS authority | MCP tool call 2026-10-08 |
 
