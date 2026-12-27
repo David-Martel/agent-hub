@@ -2,6 +2,9 @@ import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // Each pool worker starts a separate Cloudflare runtime. On shared runners
+  // the visible CPU count can exceed the job's allocation (run 52036675771).
+  test: { maxWorkers: 2 },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },

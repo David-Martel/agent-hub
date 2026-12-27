@@ -394,7 +394,14 @@ npx tsc --noEmit
 npx vitest run
 ```
 
-9 test files, 130+ tests, all passing (grows as regressions are added):
+The [test configuration](vitest.config.ts) starts at most two workers by
+default. Each starts its own Cloudflare runtime. On a shared runner, deriving
+the count from visible CPUs led to pool startup timeouts before three files
+could run. Use `npx vitest run --maxWorkers=1` to compare serial execution.
+Check the file and test totals as well as the exit status. The worker limit
+does not change test selection, isolation or timeouts.
+
+The suite includes these checks.
 
 - `test/health-auth.test.ts` — `/health` open + reveals no fleet data; auth
   required on every other route; deferred routes return 501.
