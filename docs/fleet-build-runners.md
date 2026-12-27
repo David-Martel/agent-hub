@@ -61,7 +61,7 @@ artifacts against owned Linux-container fixtures.
 | Linux ARM64 | `self-hosted`, `Linux`, `ARM64`, `fleet-build` | no current runner, opt in through `AGENT_HUB_ARM64_CAPACITY` | native and Docker builds |
 | Windows x86-64 CI build | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker | Native MSVC build, strict Clippy, ACL and unit tests, and exactly one reusable Windows artifact per run |
 | Windows x86-64 functional smoke | `self-hosted`, `Windows`, `X64`, `agent-hub-native-smoke` | the dedicated native smoke worker | CLI and HTTP tests with same-run binaries and disposable fixtures |
-| Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker (`dtm-p1gen7`) | `workflow_dispatch` only: MSVC-ABI build, Codex config validator and native smoke |
+| Windows x86-64 native (manual) | `self-hosted`, `Windows`, `X64`, `agent-hub-windows-build` | a qualified local Windows worker (`dtm-p1gen7`) | `workflow_dispatch` only, reports the same run's MSVC build, Codex validator and native smoke |
 
 The tagged [release publisher](../.github/workflows/release.yml) uses a standard
 GitHub-hosted Ubuntu 24.04 VM for its job-scoped `contents: write` token. The job
@@ -193,8 +193,14 @@ unit-test evidence plus an `.exe` smoke under Wine. It is not native Windows
 acceptance: Wine's `sc.exe`, the Service Control Manager, registry semantics,
 ACLs and the Windows TLS trust store are not real Windows. Provenance therefore
 records `validation=wine` and `native_windows_validated=false`. The
-`Windows Native Validation (manual)` job on dtm-p1gen7 runs the MSVC-ABI build, the
-Codex config validator and the native smoke when a person dispatches the workflow.
+[Windows Native Validation (manual)](../.github/workflows/ci.yml) job requires
+both the Windows build and functional smoke in the dispatched run. The build
+tests the matching CLI and MCP pair. The smoke worker checks the revision,
+target and hashes before using that artifact. A build-only worker can report
+the two results without a second release build or a local Docker engine.
+If either prerequisite fails, inspect that job. The dependent report is skipped.
+The [workflow contract](../scripts/ci/test_archive_release_build.py) checks
+these dependencies and rejects duplicate work.
 
 Release artifacts change ABI. Tagged releases previously shipped MSVC-ABI
 executables from a native Windows runner. They now ship `x86_64-pc-windows-gnu`
