@@ -2115,6 +2115,19 @@ pub fn bus_list_messages_from_redis(
     )
 }
 
+fn redis_message_page_size(limit: usize, filtered: bool) -> usize {
+    const MAX_PAGE_SIZE: usize = 500;
+    let fetch_multiplier = if filtered {
+        XREVRANGE_OVERFETCH_FACTOR.saturating_mul(2)
+    } else {
+        XREVRANGE_OVERFETCH_FACTOR
+    };
+    // Bound each Redis command while the caller collects matches across pages.
+    limit
+        .saturating_mul(fetch_multiplier)
+        .clamp(XREVRANGE_MIN_FETCH, MAX_PAGE_SIZE)
+}
+
 /// List messages from Redis applying agent, thread, tag, and time filters.
 ///
 /// # Errors
@@ -2140,12 +2153,8 @@ pub fn bus_list_messages_from_redis_with_filters(
         return Ok(Vec::new());
     }
 
-    let fetch_multiplier = if topic.is_some() || thread_id.is_some() || !required_tags.is_empty() {
-        XREVRANGE_OVERFETCH_FACTOR.saturating_mul(2)
-    } else {
-        XREVRANGE_OVERFETCH_FACTOR
-    };
-    let page_size = (limit.saturating_mul(fetch_multiplier)).max(XREVRANGE_MIN_FETCH);
+    let filtered = topic.is_some() || thread_id.is_some() || !required_tags.is_empty();
+    let page_size = redis_message_page_size(limit, filtered);
 
     #[expect(
         clippy::cast_possible_wrap,
@@ -3708,6 +3717,78 @@ mod tests {
             Some("thread-1"),
             &["repo:agent-bus"],
         ));
+    }
+
+    // Protects: bounded Redis work per command while keeping small reads efficient.
+    // Detects: a 500-result filtered read requesting 5,000 entries, or lost overfetch.
+    // Needs: no backend. Breadcrumb: crates/agent-bus-core/src/redis_bus.rs::redis_message_page_size.
+    #[test]
+    fn redis_message_pages_bound_overfetch_without_inflating_small_reads() {
+        assert_eq!(redis_message_page_size(500, true), 500);
+        assert_eq!(redis_message_page_size(501, false), 500);
+        assert_eq!(redis_message_page_size(usize::MAX, true), 500);
+        assert_eq!(redis_message_page_size(1, false), 200);
+        assert_eq!(redis_message_page_size(45, false), 225);
+        assert_eq!(redis_message_page_size(45, true), 450);
+    }
+
+    // Protects: the newest matching messages, in chronological order, across pages.
+    // Detects: truncation at 500, an inclusive cursor duplicating a boundary match,
+    // or stopping on a full page with no matches.
+    // Needs: disposable backend URLs. Breadcrumb: crates/agent-bus-core/src/redis_bus.rs::bus_list_messages_from_redis_with_filters.
+    #[ignore = "backend test: needs AGENT_BUS_TEST_REDIS_URL + AGENT_BUS_TEST_DATABASE_URL"]
+    #[test]
+    fn redis_message_pages_preserve_sparse_results_beyond_one_page() {
+        let mut settings = crate::test_support::backend_settings();
+        settings.stream_key = format!("agent_bus:test:read-pages:{}", Uuid::new_v4());
+        let mut conn = connect(&settings).expect("disposable Redis");
+        let now = Utc::now().to_rfc3339();
+        let mut pipe = redis::pipe();
+        // Newest page has no matches. The next page ends at 1003, a match.
+        for index in 0..2003 {
+            let matches = index == 1003 || (index <= 1002 && index % 2 == 0);
+            pipe.cmd("XADD")
+                .arg(&settings.stream_key)
+                .arg("*")
+                .arg("timestamp_utc")
+                .arg(&now)
+                .arg("topic")
+                .arg(if matches { "rare" } else { "other" })
+                .arg("body")
+                .arg(index)
+                .ignore();
+        }
+        pipe.query::<()>(&mut conn).expect("seed stream");
+        let mut read = |limit| {
+            bus_list_messages_from_redis_with_filters(
+                &mut conn,
+                &settings,
+                None,
+                None,
+                60,
+                limit,
+                true,
+                Some("rare"),
+                None,
+                &[],
+            )
+            .expect("read stream")
+        };
+        assert!(read(0).is_empty());
+        let result = read(501);
+        redis::cmd("DEL")
+            .arg(&settings.stream_key)
+            .query::<()>(&mut conn)
+            .expect("remove fixture");
+        let expected: Vec<_> = (4..=1002)
+            .step_by(2)
+            .chain([1003])
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(
+            result.into_iter().map(|msg| msg.body).collect::<Vec<_>>(),
+            expected
+        );
     }
 
     #[ignore = "backend test: needs AGENT_BUS_TEST_REDIS_URL + AGENT_BUS_TEST_DATABASE_URL (see tests/support/backend_env.rs)"]

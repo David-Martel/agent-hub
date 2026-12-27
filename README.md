@@ -193,6 +193,11 @@ pwsh -NoLogo -NoProfile -File scripts\install-mcp-clients.ps1 -DryRun
 - Good: `agent-bus read-direct --agent-a codex --agent-b claude --limit 20 --encoding toon`
 - `read --encoding toon` formats scoped history the same way on a local backend and a remote hub.
   Use `--encoding compact` when a script consumes the response as JSON.
+  The [Redis history reader](crates/agent-bus-core/src/redis_bus.rs) requests at most
+  500 stream entries per `XREVRANGE`. It follows an exclusive cursor through older
+  pages until it reaches the requested number of matches or exhausts the time
+  window. Sparse filters can require more round trips. The reader returns the
+  newest matches in chronological order.
 - Good: `agent-bus knock --from-agent codex --to-agent claude --body "claim review ready" --request-ack`
 - Good: `agent-bus claim T:\RustCache\cargo-target --agent codex --mode shared_namespaced --namespace codex-build --scope-kind artifact_root --repo-scope agent-bus`
 - Good: `agent-bus health --encoding compact`

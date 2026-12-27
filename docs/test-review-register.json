@@ -11183,7 +11183,66 @@
       "needs": "Checked-out workflow and synthetic API fixtures.",
       "breadcrumb": ".github/workflows/ci.yml at SHA-256 46c5323826fbdf76306a1fe374b2676e53a8de33ded9bcaa919c3882860e935e",
       "coverage": "Six admission failures and fourteen Windows release failures or errors before rebinding. All 55 admission and 49 active release tests passed after rebinding."
+    },
+    {
+      "selector": "crates/agent-bus-core/src/redis_bus.rs::tests::redis_message_pages_bound_overfetch_without_inflating_small_reads",
+      "reviewer": "codex-p1gen9-fleetperf",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": "506fb2a1679516ad0fa952634bf3cef02de32b53",
+      "reviewed_tree": "db00d7839415c9afa675f906202355fe68a7b605",
+      "scope": "Independent source review on the exact diff from 521da56. The author ran the tests in disposable containers.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "crates/agent-bus-core/src/redis_bus.rs",
+        "sha256": "a5824f11996c9cd8dbd1ded613f5d9f678cd5477e1c759d31a5481761ef11fcb",
+        "hash_scope": "whole normalized Rust module including fixtures and rationale"
+      },
+      "code_under_test": {
+        "path": "crates/agent-bus-core/src/redis_bus.rs",
+        "sha256": "a5824f11996c9cd8dbd1ded613f5d9f678cd5477e1c759d31a5481761ef11fcb"
+      },
+      "shared_sources": [
+        {
+          "path": "crates/agent-bus-core/src/models.rs",
+          "sha256": "f4dfe3bfa8c8e912244aa9c8d630249b66822c53f2fbd148548d7e775998fbe3"
+        }
+      ],
+      "relevance": "Busy history readers share a Redis event loop with unrelated traffic. The command size controls the amount of work before another connection can run.",
+      "coverage": "With the old calculation the 500-message filtered case returned 5000 instead of 500. Controls preserve the 200 floor and proportional 225 and 450 counts. Larger unfiltered and saturating inputs also stop at 500.",
+      "breaking_behavior": "Changing this test could permit larger bursts or increase the cost of a small read."
+    },
+    {
+      "selector": "crates/agent-bus-core/src/redis_bus.rs::tests::redis_message_pages_preserve_sparse_results_beyond_one_page",
+      "reviewer": "codex-p1gen9-fleetperf",
+      "reviewer_type": "independent_agent",
+      "reviewer_authored_test_or_fix": false,
+      "date": "2026-12-27",
+      "commit_reviewed": "506fb2a1679516ad0fa952634bf3cef02de32b53",
+      "reviewed_tree": "db00d7839415c9afa675f906202355fe68a7b605",
+      "scope": "Independent source review on the exact diff from 521da56. The author ran the tests in disposable containers.",
+      "disposition": "keep",
+      "selector_source": {
+        "path": "crates/agent-bus-core/src/redis_bus.rs",
+        "sha256": "a5824f11996c9cd8dbd1ded613f5d9f678cd5477e1c759d31a5481761ef11fcb",
+        "hash_scope": "whole normalized Rust module including fixtures and rationale"
+      },
+      "code_under_test": {
+        "path": "crates/agent-bus-core/src/redis_bus.rs",
+        "sha256": "a5824f11996c9cd8dbd1ded613f5d9f678cd5477e1c759d31a5481761ef11fcb"
+      },
+      "shared_sources": [
+        {
+          "path": "crates/agent-bus-core/src/models.rs",
+          "sha256": "f4dfe3bfa8c8e912244aa9c8d630249b66822c53f2fbd148548d7e775998fbe3"
+        }
+      ],
+      "relevance": "Filtered reads must cross empty pages and return only the newest requested matches in chronological order.",
+      "coverage": "The fixture has 2003 entries and 503 matches. A zero request returns empty. The 501-result read crosses four pages, omits 0 and 2 and includes the boundary at 1003 exactly once. An inclusive cursor in an isolated negative control broke the ordered comparison.",
+      "breaking_behavior": "A weaker assertion could permit early termination, duplicate boundary rows, wrong order or result truncation at the physical page cap."
     }
+
   ],
   "historical_reviews": [
     {
