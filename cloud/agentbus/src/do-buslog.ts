@@ -848,6 +848,64 @@ export class BusLog extends DurableObject<Env> {
     });
   }
 
+  /** Operator export. No awaits between the watermark, count and page reads.
+   * Sequence gaps are valid after retention and are never a proxy for counts. */
+  exportPresenceHistory(after: number, requestedThrough: number | undefined, limit: number) {
+    this.ensureSchema();
+    // AUTOINCREMENT tracks the last assigned id even after the log is pruned.
+    const latest = this.sql.exec<Row<{ seq: number }>>(
+      "SELECT seq FROM sqlite_sequence WHERE name = 'presence_history'",
+    ).toArray()[0]?.seq ?? 0;
+    const through = requestedThrough ?? latest;
+    if (after > through || through > latest) return null;
+
+    // Let SQLite count the whole table directly, then subtract concurrent
+    // appends rather than scanning the entire retained prefix on every page.
+    const total = this.sql.exec<Row<{ n: number }>>(
+      `SELECT (SELECT COUNT(*) FROM presence_history)
+            - (SELECT COUNT(*) FROM presence_history WHERE seq > ?) AS n`,
+      through,
+    ).one().n;
+    const rows = this.sql.exec<Row<{
+      seq: number; agent: string; status: string; protocol_version: string;
+      timestamp_utc: string; session_id: string; capabilities: string;
+      metadata: string | null; ttl_seconds: number; network_context: string | null;
+      origin_hub: string | null; origin_id: number | null; ingested_at_utc: string;
+    }>>(
+      `SELECT seq, agent, status, protocol_version, timestamp_utc, session_id, capabilities,
+              metadata, ttl_seconds, network_context, origin_hub, origin_id, ingested_at_utc
+         FROM presence_history WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?`,
+      after, through, limit + 1,
+    );
+    const events = [];
+    let hasMore = false;
+    let payloadBytes = 0;
+    const encoder = new TextEncoder();
+    for (const row of rows) {
+      // Bound the variable-size JSON fields before expanding them into objects.
+      payloadBytes += encoder.encode(row.capabilities).length + encoder.encode(row.metadata ?? "").length;
+      if (events.length === limit || (events.length && payloadBytes > 4 * 1024 * 1024)) {
+        hasMore = true;
+        break;
+      }
+      try {
+        events.push({
+          ...row,
+          capabilities: JSON.parse(row.capabilities) as string[],
+          metadata: row.metadata === null ? null : JSON.parse(row.metadata) as JsonValue,
+        });
+      } catch {
+        // JSON parse errors can quote stored data. Stop before an exception
+        // crosses the RPC boundary and reaches Worker diagnostics.
+        return undefined;
+      }
+    }
+    return {
+      through_seq: through, total_count: total, next_after_seq: events.at(-1)?.seq ?? after,
+      has_more: hasMore, events,
+    };
+  }
+
   // -- Sync (agent-hub#79 hub<->cloud replication) ------------------------
 
   /** The global monotonic cursor for `/sync/pull?since=`. */

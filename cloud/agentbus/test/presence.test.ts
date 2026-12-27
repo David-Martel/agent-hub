@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { apiJson, CLAUDE_TOKEN, HUB_A, HUB_A_TOKEN, HUB_B, HUB_B_TOKEN, putJson } from "./helpers";
+import {
+  api, apiJson, AUTH_TOKEN, CLAUDE_TOKEN, HUB_A, HUB_A_TOKEN, HUB_B, HUB_B_TOKEN,
+  OPERATOR_TOKEN, postJson, putJson,
+} from "./helpers";
 
 // agent-hub#82 review M9: presence is now keyed by (hub-or-host, agent), not
 // agent alone, so an arbitrary synthetic agent name (e.g.
@@ -100,5 +103,106 @@ describe("GET /presence/history", () => {
     );
     expect(body.length).toBeGreaterThanOrEqual(2);
     expect(body[0]?.status).toBe("busy");
+  });
+});
+
+describe("GET /presence/history/export", () => {
+  const path = "/presence/history/export";
+  type Page = {
+    through_seq: number;
+    total_count: number;
+    next_after_seq: number;
+    has_more: boolean;
+    events: Array<{ seq: number }>;
+  };
+
+  // Protects historical metadata in src/index.ts. The operator control rules
+  // out a missing route, and test bindings exercise all roles plus dev fallback.
+  it("requires operator credentials before parsing the query and forbids caching", async () => {
+    for (const token of [null, AUTH_TOKEN, CLAUDE_TOKEN, HUB_A_TOKEN, OPERATOR_TOKEN]) {
+      const res = await api(path, {}, token);
+      expect(res.status).toBe(token === null ? 401 : token === OPERATOR_TOKEN ? 200 : 403);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      if (!res.ok) expect(await res.json()).not.toHaveProperty("events");
+    }
+    expect((await api(path + "?limit=bad", {}, HUB_A_TOKEN)).status).toBe(403);
+  });
+
+  // Protects the seq boundary in src/do-buslog.ts. Synthetic synced and direct
+  // writes detect a time cutoff, lossy projections and late-arrival page drift.
+  it("exports the retained log in order with a fixed upper bound and full provenance", async () => {
+    const read = async (query = "") => {
+      const { status, body } = await apiJson<Page>(path + query, {}, OPERATOR_TOKEN);
+      expect(status).toBe(200);
+      return body;
+    };
+    const start = await read();
+    const event = {
+      agent: "archive-sample", status: "busy", session_id: "sample", origin_id: 413,
+      timestamp_utc: "2021-01-01T00:00:00.123456Z", protocol_version: "1.0",
+      metadata: { nested: [true, 42, null] }, capabilities: ["sample"], ttl_seconds: 89,
+    };
+    const pushed = await postJson("/sync/push-presence", { events: [event] }, HUB_A_TOKEN);
+    expect(pushed.body).toMatchObject({ accepted: 1, rejected: [] });
+    const direct = await putJson<Record<string, unknown>>(
+      "/presence/archive-direct", { network_context: "offsite" }, HUB_B_TOKEN,
+    );
+    expect(direct.status).toBe(200);
+    const first = await read(`?after_seq=${start.through_seq}&limit=1`);
+    expect(first.total_count).toBe(start.total_count + 2);
+    expect(first.has_more).toBe(true);
+    expect(first.events).toEqual([{
+      // validateTimestampUtc in src/validation.ts canonicalizes on ingestion.
+      ...event, timestamp_utc: "2021-01-01T00:00:00.123000Z", seq: first.next_after_seq, origin_hub: HUB_A,
+      network_context: null, ingested_at_utc: expect.stringMatching(/^\d{4}-/),
+    }]);
+    expect(first.next_after_seq).toBeGreaterThan(start.through_seq);
+    expect(first.through_seq).toBeGreaterThan(first.next_after_seq);
+    expect((await putJson("/presence/archive-late", {}, HUB_A_TOKEN)).status).toBe(200);
+    const second = await read(`?after_seq=${first.next_after_seq}&through_seq=${first.through_seq}&limit=1`);
+    expect(second).toEqual({
+      through_seq: first.through_seq, total_count: first.total_count, has_more: false,
+      next_after_seq: first.through_seq,
+      events: [{ ...direct.body, seq: first.through_seq, origin_id: null, ingested_at_utc: expect.any(String) }],
+    });
+    const end = await read(`?after_seq=${first.through_seq}&through_seq=${first.through_seq}`);
+    expect(end).toMatchObject({ events: [], has_more: false, next_after_seq: first.through_seq });
+    const latest = await read(`?after_seq=${first.through_seq}`);
+    expect(latest.through_seq).toBeGreaterThan(first.through_seq);
+    expect(latest.events).toMatchObject([{ agent: "archive-late" }]);
+  });
+
+  // Protects the payload bound in src/do-buslog.ts. With near-limit synthetic
+  // metadata, a short page must resume at the first row that did not fit.
+  it("resumes after a byte-limited page without dropping the overflow event", async () => {
+    const start = await apiJson<Page>(path, {}, OPERATOR_TOKEN);
+    expect(start.status).toBe(200);
+    const events = Array.from({ length: 65 }, (_, i) => ({
+      agent: "large-sample", origin_id: 1000 + i, metadata: { value: "x".repeat(65_500) },
+    }));
+    const pushed = await postJson("/sync/push-presence", { events }, HUB_A_TOKEN);
+    expect(pushed.body).toMatchObject({ accepted: events.length, rejected: [] });
+    const first = await apiJson<Page>(path + `?after_seq=${start.body.through_seq}&limit=200`, {}, OPERATOR_TOKEN);
+    expect(first.status).toBe(200);
+    expect(first.body.events).toHaveLength(64);
+    expect(first.body.has_more).toBe(true);
+    const next = await apiJson<Page>(
+      path + `?after_seq=${first.body.next_after_seq}&through_seq=${first.body.through_seq}`, {}, OPERATOR_TOKEN,
+    );
+    expect(next.body.events).toMatchObject([{ origin_id: 1064 }]);
+    expect(next.body.has_more).toBe(false);
+  });
+
+  // Protects restart safety in src/index.ts. A synthetic operator must get a
+  // hard failure for ambiguous, out-of-range or impossible snapshot bounds.
+  it("rejects invalid cursors and limits instead of silently truncating the export", async () => {
+    for (const query of [
+      "after_seq=-1", "after_seq=1.5", "after_seq=1&after_seq=2", "through_seq=",
+      "through_seq=9007199254740992", "through_seq=9007199254740991", "after_seq=1&through_seq=0",
+      "limit=0", "limit=201", "limit=5oops", "through=1", "agent=sample",
+    ]) {
+      const res = await api(path + "?" + query, {}, OPERATOR_TOKEN);
+      expect(res.status, query).toBe(400);
+    }
   });
 });
