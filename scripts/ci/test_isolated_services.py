@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import math
 import subprocess
 import sys
@@ -254,6 +255,98 @@ class IsolationTests(unittest.TestCase):
             self.assertIn("reason <redacted>", output.getvalue())
             self.assertNotIn(owned.password, output.getvalue())
             self.assertNotIn(owned.token, output.getvalue())
+
+    def test_owned_loopback_start_collision(self):
+        """Protect Services.create in isolated-services.py against RootlessKit port races.
+
+        Detects retries of unrelated faults, reuse of a failed container, leaked
+        volumes, and skipping loopback validation. Uses fake Docker and private
+        cidfiles only. A second successful start must return its inspected port.
+        """
+        collision = (
+            "Error response from daemon: error while calling RootlessKit "
+            "PortManager.AddPort(): listen tcp4 127.0.0.1:32782: bind: address already in use\n"
+            "failed to start containers: " + "a" * 64
+        )
+        for case, error in (
+            ("recover", collision),
+            ("exhaust", collision),
+            ("cleanup", collision),
+            ("unsafe", collision),
+            ("runner", collision),
+            ("create", collision),
+            ("different host", collision.replace("127.0.0.1", "0.0.0.0")),
+            ("reserved", collision.replace("32782", "8400")),
+            ("invalid", collision.replace("32782", "65536")),
+            (
+                "permission",
+                collision.replace("address already in use", "permission denied"),
+            ),
+            ("unrelated", "address already in use"),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                self._check_loopback_start(directory, case, error)
+
+    def _check_loopback_start(self, directory, case, error):
+        first, second = "a" * 64, "b" * 64
+        namespace = "c" * 64 if case == "runner" else None
+        owned = services.Services(directory, "smoke", network_container=namespace)
+        ids = iter((first, second))
+        events = []
+        removed = []
+
+        def run(command, **kwargs):
+            op = command[1]
+            events.append(op)
+            if op == "create":
+                if not namespace:
+                    self.assertIn("127.0.0.1::6379", command)
+                self.assertIn(f"agent-bus.test-run={owned.run_id}", command)
+                path = Path(command[command.index("--cidfile") + 1])
+                self.assertFalse(path.exists())
+                path.write_text(next(ids))
+                if case == "create":
+                    raise subprocess.CalledProcessError(1, command, stderr=error)
+            elif op == "start" and (command[-1] == first or case == "exhaust"):
+                raise subprocess.CalledProcessError(1, command, stderr=error)
+            elif op == "rm":
+                self.assertEqual(command[2:4], ["--force", "--volumes"])
+                if case == "cleanup" and events.count("rm") == 1:
+                    raise subprocess.CalledProcessError(1, command, stderr="busy")
+                removed.append(command[-1])
+            elif op == "inspect":
+                self.assertEqual(command[-1], second)
+                port = "8400" if case == "unsafe" else "49153"
+                return SimpleNamespace(
+                    stdout=json.dumps(
+                        {"6379/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]}
+                    )
+                )
+
+        with (
+            patch.object(services, "run", side_effect=run),
+            patch.object(services, "unused_port", return_value=49153),
+        ):
+            try:
+                args = ("redis:7-alpine", 6379, [])
+                if case == "recover":
+                    self.assertEqual(owned.create(*args), (second, 49153))
+                elif case == "unsafe":
+                    with self.assertRaisesRegex(RuntimeError, "unsafe"):
+                        owned.create(*args)
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError) as caught:
+                        owned.create(*args)
+                    expected = {"create": "create", "cleanup": "rm"}.get(case, "start")
+                    self.assertEqual(caught.exception.cmd[1], expected)
+            finally:
+                owned.close()
+        if case in ("recover", "exhaust", "unsafe"):
+            self.assertEqual(events[:5], ["create", "start", "rm", "create", "start"])
+            self.assertEqual(removed, [first, second])
+        else:
+            self.assertEqual(events.count("create"), 1)
+            self.assertEqual(removed, [first])
 
     def test_runner_namespace_fixtures_have_no_host_publish_and_only_owned_cleanup(
         self,
