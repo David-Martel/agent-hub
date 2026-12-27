@@ -16,7 +16,7 @@
 # — the parser fails closed on a shorter one, an unknown key on an entry, or
 # a top-level array instead of an object. See README.md's "Auth model" for
 # the full format and a from-scratch worked example.
-AGENT_BUS_TOKENS={"dev-token-claude-0000000000000000":{"agent":"claude","host":"asuspro13","role":"agent"},"dev-token-codex-00000000000000000":{"agent":"codex","host":"asuspro13","role":"agent"},"dev-token-hub-asuspro13-0000000000":{"agent":"asuspro13-sync","role":"hub","hub":"asuspro13"},"dev-token-operator-0000000000000":{"agent":"operator","role":"operator"}}
+AGENT_BUS_TOKENS={"dev-token-claude-0000000000000000":{"agent":"claude","host":"dev-hub-a","role":"agent"},"dev-token-codex-00000000000000000":{"agent":"codex","host":"dev-hub-a","role":"agent"},"dev-token-hub-dev-hub-a-0000000000":{"agent":"dev-hub-a-sync","role":"hub","hub":"dev-hub-a"},"dev-token-operator-0000000000000":{"agent":"operator","role":"operator"}}
 
 # Single shared token, parity fallback with the on-site hub's env var name.
 # DISABLED unless AGENT_BUS_DEV_ALLOW_SHARED_TOKEN=1 is ALSO set (agent-hub#82

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "authority_machine": "asuspro13",
+  "authority_machine": "dtm-work",
   "expected_protocol_version": "1.0",
   "expected_build_revision": "1233662bd4537bd2b2f7e1cfc034c40419ed4d21",
   "expected_mcp_tool_count": 17,
@@ -14,7 +14,7 @@
       "canonical_repo": "C:\\codedev\\agent-bus",
       "cli_path": "C:\\Users\\david\\bin\\agent-bus.exe",
       "config_path": "C:\\Users\\david\\.config\\agent-bus\\config.json",
-      "client_server_url": "http://agent-bus-hub.vigil.lan:8400",
+      "client_server_url": "http://dtm-work:8400",
       "auth_source": "client-config",
       "required_active_services": [
         "AgentHub"
@@ -22,25 +22,25 @@
       "required_inactive_services": []
     },
     {
-      "id": "asuspro13",
-      "connection": "ssh-linux",
-      "ssh_host": "asuspro13",
-      "os": "linux",
+      "id": "dtm-work",
+      "connection": "ssh-windows",
+      "ssh_host": "dtm-work",
+      "ssh_user": "david",
+      "ssh_host_key_alias": "dtm-work",
+      "ssh_port": 22,
+      "os": "windows",
       "architecture": "x86_64",
       "role": "authority",
-      "canonical_repo": "/home/damartel/dev/repos/agent-hub",
-      "cli_path": "/home/damartel/.local/bin/agent-bus",
-      "config_path": "/home/damartel/.config/agent-bus/config.json",
+      "canonical_repo": "C:/codedev/agent-hub",
+      "cli_path": "C:/Users/david/bin/agent-bus.exe",
+      "config_path": "C:/Users/david/.config/agent-bus/config.json",
       "client_server_url": "http://localhost:8400",
       "allow_default_server_url": true,
-      "auth_source": "hub-env",
-      "required_config_mode": "600",
+      "auth_source": "client-config",
       "required_active_services": [
-        "agent-bus-http.service"
+        "AgentHub"
       ],
-      "required_inactive_services": [
-        "agent-bus-relay-dtm.service"
-      ]
+      "required_inactive_services": []
     },
     {
       "id": "dtm-carbon-two",

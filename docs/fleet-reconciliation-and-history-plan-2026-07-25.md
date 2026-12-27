@@ -282,15 +282,8 @@ ASUS instead of competing with workstation Cargo builds. Concurrent local
 builds remain supported; no fleet lane consolidates or restarts a workstation
 cache server. Linux fleet jobs checksum-install `sccache` 0.16.0 when missing;
 the Windows CI lane selects the existing 0.16.0 Cargo-home binary explicitly.
-The checked-in `config/fleet/asuspro13-agenthub-runner.yml` is the canonical
-ASUS runner definition; its repo-scoped runner has the explicit `docker` label
-and read-only host CLI plus socket mounts required by the Linux/x64 Docker
-validation lane. Host Docker group 125 is granted explicitly, and named
-Cargo, rustup, local-bin, sccache, uv, and work volumes preserve the runner
-toolchain and caches across controlled recreates.
-`scripts/restart-asus-agenthub-runner.sh` obtains an ephemeral registration
-token with the authenticated GitHub CLI, recreates that one runner, and verifies
-the listener and socket mount without persisting the token.
+The original container runner and replacement helper were retired.
+See [current build placement](fleet-build-runners.md) before registering workers.
 
 - The first catalog slice is implemented as an explicit-only, checksummed
   `agent_history` migration. It uses deterministic 32-byte identities,
