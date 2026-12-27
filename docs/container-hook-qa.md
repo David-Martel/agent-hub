@@ -118,12 +118,15 @@ with `"state": "PASS"`; the pre-push gate (tests plus audit) adds a similar time
 ## Hosts with a provisioned lane
 
 Commit and push agent-hub changes from a Linux host that has a lane. The Windows
-hosts and the laptops have none, and Rust must not be compiled on a laptop.
+hosts and the laptops have none, and Rust must not be compiled on a laptop. The
+exception is dtm-p1gen7, which the owner keeps as a build host (2026-12-27). Prefer it
+while minisforum-ms01 is loaded.
 
 | Host | Config | Notes |
 | --- | --- | --- |
 | minisforum-ms01 | `~/.local/state/agent-bus-hook-qa-1.99.1/config.json`, active through the `agent-bus-hook-qa` link | Provisioned 2026-11-05 with the steps above; link added 2026-12-15. The image was built locally from `FROM rust:1.99.1-bookworm`, so its ID differs from asuspro13's. `tools/` was copied from asuspro13 and its `tool_files_sha256` inventory is identical. |
 | dtm-super-nuc (WSL `ci-linux`) | `/home/hookqa/.local/state/agent-bus-hook-qa-1.99.1/config.json` | Provisioned 2026-11-12 with the steps above, as the non-root user `hookqa` in the `docker` group, because the gate refuses a root actor and the distro's default user is root. The image was built locally from `FROM rust:1.99.1-bookworm`. `tools/` was copied from minisforum-ms01 and its `tool_files_sha256` inventory is identical. Pushes go over the Windows host's Git `ssh.exe` through WSL interop (`core.sshCommand`), so the GitHub key stays on Windows. Link and export added 2026-12-15. No playbook manages `hookqa`, so `~/.config/bash/env.bash` there carries only the hook QA block of sentinel-spark's fleet env.bash, sourced at the top of `~/.bashrc`. Run commands as `wsl -d ci-linux -u hookqa -- bash -lc '...'`: a plain `bash -c` reads no rc file. The offline dependency cache (step 3) was refilled the same day after a `Cargo.lock` change. |
+| dtm-p1gen7 (WSL `Ubuntu-22.04`, user `david`) | `~/.local/state/agent-bus-hook-qa-1.99.1/config.json`, active through the `agent-bus-hook-qa` link | Provisioned 2026-12-27 with the steps above. The image was built locally from `FROM rust:1.99.1-bookworm`. `cargo-audit` was copied from minisforum-ms01, and the `tool_files_sha256` inventory is identical. The system Python is 3.10 and the hook needs 3.11, so put `~/.local/state/agent-bus-hook-qa-bin` first on `PATH` and export `AGENT_BUS_HOOK_QA_CONFIG` before a commit. No playbook does that here. The clone is `~/codedev/agent-hub`. |
 | asuspro13 | (none) | The first lane. The host left the fleet on 2026-11-04, so the lane is gone. |
 
 Keep the lanes in step: when `rust-toolchain.toml` moves, repeat steps 1 to 4 on every
