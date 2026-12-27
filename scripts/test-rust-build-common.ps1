@@ -288,11 +288,11 @@ function Test-AgentBusExplicitUncachedFixture {
 
 
 function Test-AgentBusCiSetupFixture {
-    param([Parameter(Mandatory = $true)][string]$Mode)
+    param([Parameter(Mandatory = $true)][string]$Mode, [string]$RunnerPort = "", [string]$ExpectedPort = "4228")
 
     $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-bus-ci-fixture-" + [guid]::NewGuid())
     $environmentNames = @(
-        "AGENT_HUB_CI_CACHE_ROOT", "LOCALAPPDATA", "USERPROFILE", "PATH",
+        "AGENT_HUB_CI_CACHE_ROOT", "AGENT_HUB_CI_CACHE_PORT", "LOCALAPPDATA", "USERPROFILE", "PATH",
         "GITHUB_ENV", "GITHUB_PATH", "GITHUB_JOB", "RUNNER_ARCH",
         "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "SCCACHE_DIR", "SCCACHE_SERVER_PORT", "RUSTC_WRAPPER",
         "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
@@ -392,6 +392,7 @@ exit $global:LASTEXITCODE
         }
 
         $env:AGENT_HUB_CI_CACHE_ROOT = Join-Path $fixtureRoot "cache"
+        $env:AGENT_HUB_CI_CACHE_PORT = $RunnerPort
         $env:LOCALAPPDATA = Join-Path $fixtureRoot "local"
         $env:USERPROFILE = Join-Path $fixtureRoot "user"
         $env:GITHUB_ENV = Join-Path $fixtureRoot "github-env.txt"
@@ -437,14 +438,14 @@ exit $global:LASTEXITCODE
         $expectedTarget = Join-Path $env:AGENT_HUB_CI_CACHE_ROOT "target/windows_fixture-X64"
         $expectedCache = Join-Path $env:AGENT_HUB_CI_CACHE_ROOT "sccache"
         if ($env:CARGO_TARGET_DIR -ne $expectedTarget -or $env:SCCACHE_DIR -ne $expectedCache -or
-            $env:CARGO_INCREMENTAL -ne "0" -or $env:SCCACHE_SERVER_PORT -ne "4228" -or
+            $env:CARGO_INCREMENTAL -ne "0" -or $env:SCCACHE_SERVER_PORT -ne $ExpectedPort -or
             -not (Test-Path -LiteralPath $expectedTarget -PathType Container) -or
             -not (Test-Path -LiteralPath $expectedCache -PathType Container)) {
             throw "$Mode fixture: persistent build settings were lost"
         }
         $exportedEnvironment = @(Get-Content -LiteralPath $env:GITHUB_ENV)
         foreach ($requiredEntry in @("CARGO_TARGET_DIR=$expectedTarget", "CARGO_INCREMENTAL=0",
-                "SCCACHE_DIR=$expectedCache", "SCCACHE_SERVER_PORT=4228")) {
+                "SCCACHE_DIR=$expectedCache", "SCCACHE_SERVER_PORT=$ExpectedPort")) {
             if ($exportedEnvironment -cnotcontains $requiredEntry) {
                 throw "$Mode fixture: missing GITHUB_ENV entry $requiredEntry"
             }
@@ -543,6 +544,9 @@ Test-AgentBusExplicitUncachedFixture
 foreach ($mode in @("healthy", "mismatched", "transport-failure", "probe-exception", "version-failure", "absent", "synthetic", "no-hit", "non-cacheable", "compile-failure", "read-error", "cache-error", "artifact-drift")) {
     Test-AgentBusCiSetupFixture -Mode $mode
 }
+# Why: two runners on one computer must not share a compiler cache daemon. Detects: a setup that ignores the runner's port,
+# or accepts one that belongs to another cache. The healthy fixture above is the control without the variable.
+Test-AgentBusCiSetupFixture -Mode "healthy" -RunnerPort "4229" -ExpectedPort "4229"
 . (Join-Path $PSScriptRoot "ci/cache-preflight.ps1")
 $controlRoot = Join-Path ([IO.Path]::GetTempPath()) ("agent-bus-cache-controls-" + [guid]::NewGuid())
 $foreign = $null
@@ -558,6 +562,12 @@ try {
         throw "Foreign directory admitted"
     } catch { if ($_.Exception.Message -cne "Refuse foreign cache preflight directory") { throw } }
     if ([IO.File]::ReadAllText($sentinel) -cne "preserve foreign bytes") { throw "Foreign file changed" }
+    foreach ($refused in @("4226", "4232", "4810", "04229", "4229 ", "none")) {
+        try {
+            $null = Resolve-AgentBusCachePort -Policy $policy -RunnerPort $refused
+            throw "Cache port '$refused' admitted"
+        } catch { if ($_.Exception.Message -notlike "AGENT_HUB_CI_CACHE_PORT must be one of 4228, 4229, 4230, found *") { throw } }
+    }
     $policy.server_port = 4810
     try {
         $null = Invoke-AgentBusCachePreflight -SccachePath "must-not-execute" -RustcPath "must-not-execute" -TargetDirectory $controlRoot -Policy $policy

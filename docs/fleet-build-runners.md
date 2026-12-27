@@ -103,6 +103,11 @@ environment readback. [Carbon Two qualification](https://github.com/David-Martel
 records the first linked executable test. Compare subsequent Clippy, native
 test, release build and artifact times alongside the sccache counters.
 
+A second Windows build runner on the same computer also needs its own compiler cache
+port, because a port belongs to the whole computer. Set `AGENT_HUB_CI_CACHE_PORT` in
+its `.env` to 4229 or 4230. The first runner keeps 4228 and needs no setting. Setup
+refuses any other value.
+
 Run the [native build helper tests](../scripts/test-rust-build-common.ps1) during
 qualification. The Clippy declaration check reads the [CI workflow](../.github/workflows/ci.yml)
 and verifies the exact repository build label, locked workspace resolution and
