@@ -150,6 +150,7 @@ pwsh -NoLogo -NoProfile -File scripts\install-mcp-clients.ps1 -DryRun
 - Use `repo:<name>` tags on every message. Add `session:<id>` for bounded work waves and `thread_id` for long-running shared plans or resource handoffs.
 - Set `AGENT_BUS_MACHINE_SAFE=true` when piping machine-readable output into another tool or LLM capture and you want to suppress non-fatal degraded-mode fallback warnings.
 - Claim routes and server-mode claim commands now percent-encode resource paths correctly, so file-like resources such as `src/http.rs` survive the HTTP path layer.
+- On the Redis backend, [`claims --resource`](crates/agent-bus-core/src/channels.rs) looks up one claim key and compares the stored resource literally. A listing without a resource scans claim keys. Both paths apply the same status and expiry checks and return claims in timestamp order. Only `claim` can acquire a lease.
 
 ## Leases And Knock
 
