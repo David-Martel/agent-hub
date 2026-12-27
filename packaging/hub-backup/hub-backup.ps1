@@ -6,6 +6,10 @@
     The manifest hashes through an uncached read, because a hash taken right after writing can come from the page
     cache and pass while the copy on disk is wrong. That happened on dtm-work's F: drive on 2026-11-04.
     Off-site custody is packaging/history-export, not this script.
+.PARAMETER Database
+    The databases to dump, separated by commas, because `pwsh -File` passes a list as one text.
+.PARAMETER NoRedis
+    Leaves out the Redis snapshot, for a second task with databases that do not belong to the hub.
 #>
 [CmdletBinding()]
 param(
@@ -13,6 +17,8 @@ param(
     [string]$PgBin = 'C:\Program Files\PostgreSQL\18\pgsql\bin',
     [string]$RedisBin = 'C:\Program Files\Redis',
     [int]$PgPort = 5432,
+    [ValidatePattern('^[a-z0-9_]+(,[a-z0-9_]+)*$')][string]$Database = 'redis_backend',
+    [switch]$NoRedis,
     [int]$RedisPort = 6380,
     [int]$RetentionDays = 14,
     [int]$KeepNewest = 3,
@@ -98,24 +104,31 @@ $final = Join-Path $Dest $stamp
 try {
     if ((Test-Path $partial) -or (Test-Path $final)) { throw "backup path already exists: $stamp" }
     New-Item -ItemType Directory $partial | Out-Null
-    $dump = Join-Path $partial 'redis_backend.dump'
-    $rdb = Join-Path $partial 'redis.rdb'
-    & (Join-Path $PgBin 'pg_dump') -w -h 127.0.0.1 -p $PgPort -U postgres -Fc -f $dump redis_backend
-    if ($LASTEXITCODE -ne 0) { throw "pg_dump exit $LASTEXITCODE" }
-    & (Join-Path $RedisBin 'redis-cli') -p $RedisPort --rdb $rdb | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "redis snapshot exit $LASTEXITCODE" }
-    & (Join-Path $PgBin 'pg_restore') --list $dump | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "dump unreadable, exit $LASTEXITCODE" }
-    # redis-check-rdb reports on stderr, which Stop would turn into a terminating error.
-    $ErrorActionPreference = 'Continue'
-    $check = @(& (Join-Path $RedisBin 'redis-check-rdb') $rdb 2>&1)
-    $checkExit = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($checkExit -ne 0 -or @($check | Where-Object { "$_" -match 'Terminating|CRC error|Wrong' }).Count -gt 0) {
-        throw "redis-check-rdb failed, exit $checkExit"
+    $files = @()
+    foreach ($name in $Database -split ',') {
+        $dump = Join-Path $partial "$name.dump"
+        & (Join-Path $PgBin 'pg_dump') -w -h 127.0.0.1 -p $PgPort -U postgres -Fc -f $dump $name
+        if ($LASTEXITCODE -ne 0) { throw "pg_dump $name exit $LASTEXITCODE" }
+        & (Join-Path $PgBin 'pg_restore') --list $dump | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "dump $name unreadable, exit $LASTEXITCODE" }
+        $files += $dump
+    }
+    if (-not $NoRedis) {
+        $rdb = Join-Path $partial 'redis.rdb'
+        & (Join-Path $RedisBin 'redis-cli') -p $RedisPort --rdb $rdb | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "redis snapshot exit $LASTEXITCODE" }
+        # redis-check-rdb reports on stderr, which Stop would turn into a terminating error.
+        $ErrorActionPreference = 'Continue'
+        $check = @(& (Join-Path $RedisBin 'redis-check-rdb') $rdb 2>&1)
+        $checkExit = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($checkExit -ne 0 -or @($check | Where-Object { "$_" -match 'Terminating|CRC error|Wrong' }).Count -gt 0) {
+            throw "redis-check-rdb failed, exit $checkExit"
+        }
+        $files += $rdb
     }
     # The manifest names closed producer files only, so it can never hash itself.
-    $lines = foreach ($path in @($dump, $rdb)) {
+    $lines = foreach ($path in $files) {
         '{0} {1} {2}' -f (Split-Path $path -Leaf), (Get-Item $path).Length, (Assert-OnDisk $path)
     }
     [IO.File]::WriteAllLines((Join-Path $partial 'SHA256SUMS.txt'), [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
