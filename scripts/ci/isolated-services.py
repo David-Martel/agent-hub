@@ -249,6 +249,20 @@ def read_json(url, token=None):
         return json.load(response)
 
 
+def _loopback_port_collision(error):
+    """Recognize only RootlessKit's IPv4 loopback bind failure on a safe port."""
+    match = re.search(
+        r"RootlessKit PortManager\.AddPort\(\): listen tcp4 127\.0\.0\.1:"
+        r"([1-9][0-9]{0,4}): bind: address already in use\r?$",
+        error.stderr or "",
+        re.MULTILINE,
+    )
+    if not match:
+        return False
+    port = int(match[1])
+    return port <= 65535 and port not in RESERVED_PORTS
+
+
 class Services:
     def __init__(self, directory, mode, network_container=None, wine=False):
         self.directory = Path(directory)
@@ -276,7 +290,7 @@ class Services:
         if mode == "smoke":
             self.env["HOME"] = str(home)
 
-    def create(self, image, port, extra):
+    def _allocate(self, image, port, extra):
         cid_file = self.directory / f"container-{len(self.cid_files)}.cid"
         self.cid_files.append(cid_file)
         if self.network_container:
@@ -294,6 +308,7 @@ class Services:
                 extra = [*extra, "--env", f"PGPORT={host_port}"]
                 service_args = ["-c", "listen_addresses=127.0.0.1"]
         else:
+            host_port = None
             network = ["--publish", f"127.0.0.1::{port}"]
             service_args = []
         limits = (
@@ -321,7 +336,30 @@ class Services:
         if not re.fullmatch(r"[a-f0-9]{64}", cid):
             raise RuntimeError("Docker returned an invalid container identity")
         self.containers.append(cid)
-        run(["docker", "start", cid], capture=True)
+        return cid, host_port
+
+    def create(self, image, port, extra):
+        for attempt in range(2):
+            cid, host_port = self._allocate(image, port, extra)
+            try:
+                run(["docker", "start", cid], capture=True)
+                break
+            except subprocess.CalledProcessError as error:
+                if (
+                    self.network_container
+                    or attempt
+                    or not _loopback_port_collision(error)
+                ):
+                    raise
+                # RootlessKit lost Docker's ephemeral port to another listener.
+                # Retire this ID before asking Docker for a fresh allocation.
+                run(["docker", "rm", "--force", "--volumes", cid], capture=True)
+                self.cid_files[-1].unlink()
+                self.containers.remove(cid)
+                print(
+                    "Loopback port already in use. Retrying once with a new fixture.",
+                    file=sys.stderr,
+                )
         if self.network_container:
             return cid, host_port
         ports = json.loads(
