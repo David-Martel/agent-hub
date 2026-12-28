@@ -105,7 +105,15 @@ local stream_id = redis.call('XADD', KEYS[2], 'MAXLEN', '~', input.stream_maxlen
 local message_json = string.sub(input.result_json, 1, -2)
   .. ',"stream_id":' .. cjson.encode(stream_id) .. '}'
 if input.publish then
-  redis.call('PUBLISH', KEYS[3], '{"event":"message","message":' .. message_json .. '}')
+  local event = '{"event":"message","message":' .. message_json .. '}'
+  if input.external_broadcast then
+    local sent = redis.pcall('PUBLISH', KEYS[3], event)
+    if type(sent) == 'table' and sent.err then
+      redis.log(redis.LOG_WARNING, 'external broadcast wakeup failed after XADD')
+    end
+  else
+    redis.call('PUBLISH', KEYS[3], event)
+  end
 end
 if input.notification_fields then
   local fields = input.notification_fields

@@ -64,10 +64,8 @@ pub fn connect(settings: &Settings) -> Result<redis::Connection> {
 
 /// Shared atomic counter of active `/events` SSE subscribers.
 ///
-/// `bus_post_message` checks this before serialising and publishing the message
-/// to the Redis pub/sub channel.  When the count is zero the PUBLISH is skipped
-/// entirely, saving ~3 µs per message in the common case where no legacy SSE
-/// clients are connected.
+/// Counts only subscribers in this process. A zero cannot rule out a watcher
+/// in another CLI, MCP server or HTTP process on the same Redis channel.
 ///
 /// # Examples
 ///
@@ -354,8 +352,25 @@ pub(crate) fn notification_reason(msg: &Message) -> &'static str {
     }
 }
 
+// A watcher can live in a different process. A process-local zero must not
+// suppress a broadcast. Keep legacy behavior for unaddressed messages.
 pub(crate) fn should_publish_message_event(msg: &Message, has_sse_subscribers: bool) -> bool {
-    has_sse_subscribers || (!msg.to.is_empty() && msg.to != "all")
+    has_sse_subscribers || !msg.to.is_empty()
+}
+
+// Serialize directly from the borrowed message without building a second JSON tree.
+#[derive(serde::Serialize)]
+struct MessageEvent<'a> {
+    event: &'static str,
+    message: &'a Message,
+}
+
+fn encode_message_event(message: &Message) -> String {
+    serde_json::to_string(&MessageEvent {
+        event: "message",
+        message,
+    })
+    .unwrap_or_default()
 }
 
 #[must_use]
@@ -1294,9 +1309,7 @@ pub fn bus_post_messages_batch_with_schema(
         messages.push(pm.message);
     }
 
-    // Publish when legacy `/events` subscribers are connected or when a direct
-    // recipient-specific message should wake active `/events/:agent` clients
-    // through the HTTP bridge subscriber.
+    // External direct and broadcast watchers share this pipelined publish.
     if messages
         .iter()
         .any(|msg| should_publish_message_event(msg, has_sse_subscribers))
@@ -1306,8 +1319,7 @@ pub fn bus_post_messages_batch_with_schema(
             if !should_publish_message_event(msg, has_sse_subscribers) {
                 continue;
             }
-            let event = serde_json::json!({"event": "message", "message": msg});
-            let event_json = serde_json::to_string(&event).unwrap_or_default();
+            let event_json = encode_message_event(msg);
             pub_pipe
                 .cmd("PUBLISH")
                 .arg(&settings.channel_key)
@@ -1490,10 +1502,9 @@ pub fn bus_post_messages_batch(
 /// performed on the hot path; callers should query Redis for immediate
 /// read-your-write consistency within the same request.
 ///
-/// The `has_sse_subscribers` flag controls whether the message is also
-/// published to the Redis pub/sub channel (used by `GET /events`).  Pass
-/// `false` in CLI and MCP-stdio contexts where no SSE clients exist, avoiding
-/// the ~3 µs JSON serialisation + `PUBLISH` round-trip on every message.
+/// Addressed messages, including broadcasts, publish to the shared Redis
+/// channel. `has_sse_subscribers` describes only this process and additionally
+/// enables legacy unaddressed events.
 ///
 /// # Errors
 ///
@@ -1743,15 +1754,20 @@ pub fn bus_post_message_with_schema(
     }
     // -------------------------------------------------------------------------
 
-    // Publish when legacy `/events` subscribers are connected or when a direct
-    // recipient-specific message should wake active `/events/:agent` clients
-    // through the HTTP bridge subscriber.
+    // The HTTP bridge and CLI subscribers can run in separate processes.
     if should_publish_message_event(&msg, has_sse_subscribers) {
-        let event = serde_json::json!({"event": "message", "message": &msg});
-        let event_json = serde_json::to_string(&event).unwrap_or_default();
-        let _: () = conn
-            .publish(&settings.channel_key, &event_json)
-            .map_err(|e| crate::error::AgentBusError::Internal(format!("PUBLISH failed: {e}")))?;
+        let event_json = encode_message_event(&msg);
+        let published: redis::RedisResult<i64> = conn.publish(&settings.channel_key, &event_json);
+        if let Err(error) = published {
+            if has_sse_subscribers || to != "all" {
+                return Err(crate::error::AgentBusError::Internal(format!(
+                    "PUBLISH failed: {error}"
+                )));
+            }
+            // XADD committed. This additional wakeup must not trigger a retry
+            // or prevent ACK tracking. Redis errors can echo the payload.
+            tracing::warn!("external broadcast wakeup failed after XADD");
+        }
     }
 
     // --- Pending ACK tracking ------------------------------------------------
@@ -3496,6 +3512,98 @@ mod tests {
     }
 
     use super::*;
+
+    // Protects the shared single, batch and outbox publication rule and SSE JSON contract.
+    // Detects local-only broadcast suppression or field loss in encode_message_event.
+    // Needs no backend. See should_publish_message_event and outbox_hub.rs.
+    #[test]
+    fn addressed_messages_reach_observers_outside_this_process() {
+        let mut msg = sample_message();
+        msg.body = "line\nquoted \"hello\" 😀".to_owned();
+        msg.stream_id = Some("123-4".to_owned());
+        for to in ["all", "codex", ""] {
+            msg.to = to.to_owned();
+            assert_eq!(should_publish_message_event(&msg, false), !to.is_empty());
+            assert!(should_publish_message_event(&msg, true));
+            let event: serde_json::Value =
+                serde_json::from_str(&encode_message_event(&msg)).expect("wire JSON");
+            assert_eq!(event, serde_json::json!({"event":"message", "message":msg}));
+        }
+    }
+
+    // Protects external Redis and HTTP watchers when the publisher sees no local SSE clients.
+    // Detects missing, reordered or duplicate events before a direct message control.
+    // Needs disposable backends. See redis_bus.rs::should_publish_message_event.
+    #[ignore = "backend test: needs AGENT_BUS_TEST_REDIS_URL + AGENT_BUS_TEST_DATABASE_URL"]
+    #[test]
+    fn external_watchers_receive_single_and_batch_broadcasts() {
+        let mut settings = crate::test_support::backend_settings();
+        let key = format!("agent_bus:test:watch:{}", Uuid::new_v4());
+        settings.stream_key = format!("{key}:stream");
+        settings.channel_key = format!("{key}:events");
+        let mut writer = connect(&settings).expect("publisher");
+        let mut reader = connect(&settings).expect("watcher");
+        reader
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .expect("bounded read");
+        let mut sub = reader.as_pubsub();
+        sub.subscribe(&settings.channel_key).expect("subscribe");
+        let meta = serde_json::json!({});
+        let single = bus_post_message(
+            &mut writer,
+            &settings,
+            "tester",
+            "all",
+            "watch",
+            "single",
+            None,
+            &[],
+            "normal",
+            false,
+            None,
+            &meta,
+            None,
+            false,
+        )
+        .expect("broadcast");
+        let payload = |to: &str| BatchSendPayload {
+            from: "tester".to_owned(),
+            to: to.to_owned(),
+            topic: "watch".to_owned(),
+            body: "batch".to_owned(),
+            thread_id: None,
+            tags: vec![],
+            priority: "normal".to_owned(),
+            request_ack: false,
+            reply_to: None,
+            metadata: meta.clone(),
+        };
+        let batch = bus_post_messages_batch(
+            &mut writer,
+            &settings,
+            vec![payload("all"), payload(&key)],
+            None,
+            false,
+        )
+        .expect("mixed batch");
+        assert_eq!(batch.len(), 2);
+        for expected in std::iter::once(&single).chain(&batch) {
+            let wire: String = sub
+                .get_message()
+                .expect("event")
+                .get_payload()
+                .expect("payload");
+            let event: serde_json::Value = serde_json::from_str(&wire).expect("event JSON");
+            assert_eq!(event["event"], "message");
+            assert_eq!(event["message"]["id"], expected.id);
+            assert_eq!(event["message"]["to"], expected.to);
+        }
+        redis::cmd("DEL")
+            .arg(&settings.stream_key)
+            .arg(notification_stream_key(&key))
+            .query::<()>(&mut writer)
+            .expect("remove fixtures");
+    }
 
     fn sample_message() -> Message {
         Message {

@@ -7,6 +7,14 @@ See [network routing](network-location-routing.md), [durable outbox](durable-out
 
 ## Failure boundaries
 
+The [Redis publisher](../crates/agent-bus-core/src/redis_bus.rs) sends addressed live
+messages, including broadcasts, even when no subscriber is visible in its process.
+This covers single sends, batches and [outbox delivery](../crates/agent-bus-core/src/outbox_hub.rs).
+Upgrade publishers as well as observers. Older publishers can suppress broadcasts.
+Pub/Sub is transient. After a disconnect, use a scoped read to reconcile stored messages.
+The disposable Redis test `external_watchers_receive_single_and_batch_broadcasts` checks
+a separate subscriber connection with a direct message as the control.
+
 The inspected client configuration has five authoritative routes to the same
 logical hub, `asuspro13`. These routes tolerate individual path failures; they
 all depend on the ASUS host and its stores. Cloudflare has a separate credential
