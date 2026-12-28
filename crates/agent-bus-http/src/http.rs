@@ -268,8 +268,7 @@ fn format_socket_addr(host: &str, port: u16) -> String {
 /// having to poll.
 ///
 /// `sse_subscriber_count` tracks active `GET /events` (Redis pub/sub) clients.
-/// When it is zero, `bus_post_message` skips the Redis `PUBLISH` entirely,
-/// saving ~3 µs per message.
+/// This count is local. Other processes can subscribe to the same Redis channel.
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) settings: Arc<Settings>,
@@ -979,8 +978,7 @@ fn default_notification_history() -> usize {
 /// Filters by `agent` when specified; includes broadcast messages when `broadcast=true`.
 /// The stream runs until the client disconnects or the Redis connection drops.
 ///
-/// Increments the [`SseSubscriberCount`] on connect and decrements it on disconnect
-/// so that `bus_post_message` can skip the Redis `PUBLISH` when no clients are present.
+/// Tracks this process's active subscribers with [`SseSubscriberCount`].
 async fn http_sse_handler(
     State(state): State<AppState>,
     Query(params): Query<SseQuery>,

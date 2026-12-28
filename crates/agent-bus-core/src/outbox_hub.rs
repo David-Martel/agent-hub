@@ -274,9 +274,9 @@ pub fn accept(
                 serde_json::to_string(message)
                     .map_err(|_sanitized| ReplayHubError::Representation)?
             );
-            // Always publish this new route: direct and legacy subscribers see
-            // exactly one event, even when the initial request's reply is lost.
+            // A transient wakeup must not strand a committed broadcast in PENDING.
             input["publish"] = json!(should_publish_message_event(message, has_sse_subscribers));
+            input["external_broadcast"] = json!(to == "all" && !has_sse_subscribers);
             if to != "all" {
                 keys[3] = notification_stream_key(to);
                 input["key_types"][3] = json!("stream");
@@ -721,6 +721,70 @@ mod backend_tests {
                     settings.message_table
                 ),
                 &[&retained.request_id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, i64>(0), 1);
+    }
+
+    // Protects committed data when the optional external wakeup is unavailable.
+    // Detects unreported commits, skipped ACKs or duplicate outbox replay. Run
+    // against disposable Redis and PostgreSQL, also with Redis PUBLISH disabled.
+    // See redis_bus.rs::bus_post_message_with_schema and outbox_replay.lua.
+    #[test]
+    #[ignore = "requires owned disposable Redis and PostgreSQL"]
+    fn external_broadcast_single_commit_reaches_ack_tracking() {
+        let (settings, mut conn) = fixture();
+        let sent = crate::redis_bus::bus_post_message(
+            &mut conn,
+            &settings,
+            "fixture",
+            "all",
+            "status",
+            "live",
+            None,
+            &[],
+            "normal",
+            true,
+            None,
+            &json!({}),
+            None,
+            false,
+        );
+        assert_eq!(count(&mut conn, &settings.stream_key), 1);
+        let id = sent.expect("stored broadcast").id;
+        let exists: bool = redis::cmd("EXISTS")
+            .arg(format!("agent_bus:ack_deadline:{id}"))
+            .query(&mut conn)
+            .unwrap();
+        assert!(exists);
+    }
+
+    // Protects replay across lost responses after XADD. Detects a stuck
+    // reservation or duplicate persisted row. Needs disposable Redis and
+    // PostgreSQL. See outbox_replay.lua and accept in this file.
+    #[test]
+    #[ignore = "requires owned disposable Redis and PostgreSQL"]
+    fn external_broadcast_replay_persists_once() {
+        let (settings, mut conn) = fixture();
+        let req = request(
+            &mut conn,
+            Operation::Send,
+            json!({"sender":"fixture","recipient":"all","topic":"status","body":"broadcast"}),
+        );
+        let env = envelope(&settings, req);
+        let first = accept(&mut conn, &settings, &env, false);
+        assert_eq!(count(&mut conn, &settings.stream_key), 1);
+        let reply = first.expect("stored broadcast");
+        assert!(matches!(reply, ReplayResponse::Applied { .. }));
+        assert_eq!(accept(&mut conn, &settings, &env, false).unwrap(), reply);
+        assert_eq!(count(&mut conn, &settings.stream_key), 1);
+        let row = pg(&settings)
+            .query_one(
+                &format!(
+                    "select count(*) from {} where client_msg_id=$1",
+                    settings.message_table
+                ),
+                &[&env.request.request_id.to_string()],
             )
             .unwrap();
         assert_eq!(row.get::<_, i64>(0), 1);
