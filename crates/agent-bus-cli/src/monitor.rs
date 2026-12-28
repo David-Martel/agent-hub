@@ -74,13 +74,17 @@ struct AgentSummary {
 ///
 /// # Errors
 ///
-/// Returns an error if the initial Redis query fails.  Subsequent failures
-/// inside the loop are logged to stderr and the loop continues.
+/// A failed hub read ends the monitor instead of displaying local traffic.
+/// Local Redis reads retain the existing retry behavior.
 pub(crate) fn monitor_session(
     settings: &Settings,
     session_tag: Option<&str>,
     refresh_seconds: u64,
 ) -> Result<()> {
+    #[cfg(feature = "server-mode")]
+    if crate::server_mode::use_server_mode(settings) {
+        return monitor_hub(settings, session_tag, refresh_seconds);
+    }
     loop {
         // Clear screen (ANSI — works on Windows Terminal / VT100).
         print!("\x1B[2J\x1B[1;1H");
@@ -95,34 +99,64 @@ pub(crate) fn monitor_session(
             }
         };
 
-        // Filter by session tag if provided.
-        let filtered: Vec<&Message> = if let Some(tag) = session_tag {
-            msgs.iter()
-                .filter(|m| m.tags.iter().any(|t| t == tag))
-                .collect()
-        } else {
-            msgs.iter().collect()
-        };
-
-        // Aggregate per-agent summaries and global severity counts.
-        let mut agents: HashMap<&str, AgentSummary> = HashMap::new();
-        let mut sev = Severities::default();
-
-        for m in &filtered {
-            let entry = agents.entry(m.from.as_str()).or_default();
-            entry.msg_count += 1;
-            if m.body.to_uppercase().contains("COMPLETE") {
-                entry.complete = true;
-            }
-            sev.tally(&m.body);
-        }
-
-        // Gather channel summary (best-effort — failure is non-fatal).
         let channels = crate::channels::channel_summary(settings).ok();
-        render_dashboard(filtered.len(), &agents, sev, channels.as_ref());
-
+        show_snapshot(&msgs, session_tag, channels.as_ref());
         std::thread::sleep(std::time::Duration::from_secs(refresh_seconds));
     }
+}
+
+/// Resolve once per refresh so both panels always describe the same hub.
+#[cfg(feature = "server-mode")]
+fn monitor_hub(settings: &Settings, session_tag: Option<&str>, refresh_seconds: u64) -> Result<()> {
+    use crate::server_mode::{http_get, resolve_hub_url};
+
+    loop {
+        let base = resolve_hub_url(settings, "monitor")?;
+        let mut url = reqwest::Url::parse(&format!("{base}/messages?since=30&limit=500"))?;
+        if let Some(tag) = session_tag {
+            url.query_pairs_mut().append_pair("tag", tag);
+        }
+        let value = http_get(url.as_str())?;
+        let msgs: Vec<Message> = serde_json::from_value(value)
+            .map_err(|_payload| anyhow::anyhow!("monitor expected a message list"))?;
+        // Older hubs may lack the optional channel summary.
+        let channels = http_get(&format!("{base}/channels/summary"))
+            .ok()
+            .and_then(|value| serde_json::from_value(value).ok());
+        print!("\x1B[2J\x1B[1;1H");
+        show_snapshot(&msgs, session_tag, channels.as_ref());
+        std::thread::sleep(std::time::Duration::from_secs(refresh_seconds.max(1)));
+    }
+}
+
+fn show_snapshot(
+    msgs: &[Message],
+    session_tag: Option<&str>,
+    channels: Option<&crate::channels::ChannelSummary>,
+) {
+    // Filter by session tag if provided.
+    let filtered: Vec<&Message> = if let Some(tag) = session_tag {
+        msgs.iter()
+            .filter(|m| m.tags.iter().any(|t| t == tag))
+            .collect()
+    } else {
+        msgs.iter().collect()
+    };
+
+    // Aggregate per-agent summaries and global severity counts.
+    let mut agents: HashMap<&str, AgentSummary> = HashMap::new();
+    let mut sev = Severities::default();
+
+    for m in &filtered {
+        let entry = agents.entry(m.from.as_str()).or_default();
+        entry.msg_count += 1;
+        if m.body.to_uppercase().contains("COMPLETE") {
+            entry.complete = true;
+        }
+        sev.tally(&m.body);
+    }
+
+    render_dashboard(filtered.len(), &agents, sev, channels);
 }
 
 // ---------------------------------------------------------------------------
@@ -202,10 +236,14 @@ fn box_divider() -> String {
 }
 
 fn box_row(content: &str) -> String {
-    // Pad or truncate content to exactly BOX_WIDTH chars.
-    let padded = format!("{content:<BOX_WIDTH$}");
-    let truncated = &padded[..padded.len().min(BOX_WIDTH)];
-    format!("| {truncated} |")
+    // Agent and group names can come from the hub. Never split a UTF-8
+    // sequence or let a control character change the terminal layout.
+    let text: String = content
+        .chars()
+        .take(BOX_WIDTH)
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .collect();
+    format!("| {text:<BOX_WIDTH$} |")
 }
 
 // ---------------------------------------------------------------------------

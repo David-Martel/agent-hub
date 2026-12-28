@@ -443,7 +443,14 @@ fn serve_one(
     if route.is_some_and(|route| route.status == 0) {
         return Ok(());
     }
-    let response = if let Some(r) = route {
+    let response = if let Some(r) = route.filter(|r| r.path == "/events" && r.status == 200) {
+        // Deliver a partial SSE field in one HTTP chunk and finish with a clean EOF.
+        let (first, rest) = r.body.split_at(3);
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\n{first}\r\n{:x}\r\n{rest}\r\n0\r\n\r\n",
+            rest.len()
+        )
+    } else if let Some(r) = route {
         format!(
             "HTTP/1.1 {} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             r.status,
@@ -3172,4 +3179,264 @@ fn remote_read_rejects_bad_display_rows_without_echoing_field_values() {
     let stderr = stderr_of(&output);
     assert!(stderr.contains("hub read response is not a message list"));
     assert!(!stderr.contains("unexpected-field-marker"));
+}
+
+#[cfg(feature = "server-mode")]
+fn bounded_observer(command: &mut Command) -> std::process::Output {
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start isolated observer");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().expect("poll observer").is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("observer did not terminate on EOF or hub failure");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().expect("collect observer output")
+}
+
+/// Protects remote watch history and delivery order. Detects local reads, lost auth,
+/// split-frame loss, leaking other recipients, or silent EOF. Needs the isolated
+/// HTTP fixture and CLI with closed backend ports. Breadcrumb: `commands.rs` `cmd_watch`.
+#[cfg(feature = "server-mode")]
+#[test]
+fn remote_watch_opens_filtered_stream_before_optional_history() {
+    let agent = "carbon/room ?#";
+    let event = |id: &str, to: &str| {
+        let mut row = direct_message_fixture(id);
+        row["id"] = id.into();
+        row["to"] = to.into();
+        let payload = serde_json::json!({"event":"message","message":row});
+        format!("data: {payload}\r\n\r\n")
+    };
+    for history in ["1", "0"] {
+        let hub = MockHub::spawn(vec![
+            health_route(),
+            MockRoute {
+                method: "GET",
+                path: "/events",
+                status: 200,
+                body: event("first", agent)
+                    + &event("direct-fixture", agent)
+                    + &event("broadcast", "all")
+                    + &event("other", "elsewhere"),
+            },
+            MockRoute {
+                method: "GET",
+                path: "/messages",
+                status: 200,
+                body: serde_json::json!([direct_message_fixture("history")]).to_string(),
+            },
+        ]);
+        let output = bounded_observer(
+            agent_bus_with_hub_candidates(&[hub.url()], "remote-watch")
+                .env("AGENT_BUS_AUTH_TOKEN", "disposable-watch-token")
+                .args([
+                    "watch",
+                    "--agent",
+                    agent,
+                    "--history",
+                    history,
+                    "--exclude-broadcast",
+                    "--encoding",
+                    "compact",
+                ]),
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            !output.status.success() && stderr.contains("watch stream ended"),
+            "{stderr}"
+        );
+        let rows: Vec<serde_json::Value> = stdout_of(&output)
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("compact message"))
+            .collect();
+        let bodies: Vec<_> = rows
+            .iter()
+            .map(|row| row["body"].as_str().expect("body"))
+            .collect();
+        let want_history = history == "1";
+        assert_eq!(
+            bodies,
+            if want_history {
+                vec!["history", "first"]
+            } else {
+                vec!["first", "direct-fixture"]
+            }
+        );
+        let requests = hub_requests_except_health(&hub);
+        assert_eq!(requests.len(), 1 + usize::from(want_history));
+        for (i, request) in requests.iter().enumerate() {
+            assert_eq!(request["method"], "GET");
+            assert_eq!(request["authorization"], "Bearer disposable-watch-token");
+            let target = request["target"].as_str().expect("request target");
+            let url = reqwest::Url::parse(&format!("{}{target}", hub.url())).expect("URL");
+            assert_eq!(url.path(), if i == 0 { "/events" } else { "/messages" });
+            let query: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+            assert_eq!(query["agent"], agent);
+            assert_eq!(query["broadcast"], "false");
+            if i == 1 {
+                assert_eq!(query["limit"], "1");
+                assert!(query.contains_key("since"));
+            }
+        }
+    }
+}
+
+/// Protects default broadcast and presence delivery through the real CLI.
+/// Detects broken multi-line framing and leakage of unrelated presence.
+/// Needs only `MockHub`. See `server_mode.rs` `WatchDecoder` and `watch_hub`.
+#[cfg(feature = "server-mode")]
+#[test]
+fn remote_watch_delivers_broadcast_and_scoped_presence() {
+    use std::fmt::Write as _;
+    let mut row = direct_message_fixture("broadcast");
+    row["to"] = "all".into();
+    let mut body =
+        format!(": heartbeat\n\ndata: {{\"event\":\"message\",\ndata:\"message\":{row}}}\n\n");
+    for agent in ["somebody-else", "all", "bob"] {
+        let p = serde_json::json!({"event":"presence","presence":{
+            "agent":agent,"status":"online","protocol_version":"1.0","session_id":"probe",
+            "timestamp_utc":"2026-10-08T21:00:00Z","ttl_seconds":300}});
+        write!(body, "data:{p}\n\n").expect("write frame");
+    }
+    let hub = MockHub::spawn(vec![
+        health_route(),
+        MockRoute {
+            method: "GET",
+            path: "/events",
+            status: 200,
+            body,
+        },
+    ]);
+    let output = bounded_observer(
+        agent_bus_with_hub_candidates(&[hub.url()], "watch-broadcast").args([
+            "watch",
+            "--agent",
+            "bob",
+            "--encoding",
+            "compact",
+        ]),
+    );
+    assert!(!output.status.success() && stderr_of(&output).contains("watch stream ended"));
+    let rows: Vec<serde_json::Value> = stdout_of(&output)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("compact event"))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["body"], "broadcast");
+    assert_eq!(rows[1]["agent"], "bob");
+}
+
+/// Protects hub-only dashboard refresh and terminal output. Detects local channel
+/// reads, unsafe truncation, and lingering on a disconnected hub. Needs only
+/// `MockHub` and the CLI. See `monitor.rs` `monitor_hub` and `box_row`.
+#[cfg(feature = "server-mode")]
+#[test]
+fn remote_monitor_reads_both_panels_and_stops_on_disconnect() {
+    let mut row = direct_message_fixture("HIGH");
+    let tag = "session:a+b /#?";
+    row["tags"] = serde_json::json!([tag]);
+    row["from"] = format!("test\u{1b}{}", "界".repeat(32)).into();
+    let hub = MockHub::spawn(vec![
+        health_route(),
+        MockRoute {
+            method: "GET",
+            path: "/messages",
+            status: 200,
+            body: serde_json::json!([row, direct_message_fixture("other")]).to_string(),
+        },
+        MockRoute {
+            method: "GET",
+            path: "/channels/summary",
+            status: 200,
+            body: serde_json::json!({"direct_channel_count":7,"claims":[],"groups":[],"contested_count":0}).to_string(),
+        },
+    ]);
+    let mut cmd = agent_bus_with_hub_candidates(&[hub.url()], "monitor-hub");
+    let shutdown = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if hub
+                .requests()
+                .iter()
+                .any(|r| r["target"] == "/channels/summary")
+            {
+                assert!(
+                    hub.requests().iter().any(|r| {
+                        r["target"].as_str().is_some_and(|target| {
+                            target.starts_with("/messages?")
+                                && target.contains("&tag=session%3Aa%2Bb+%2F%23%3F")
+                        })
+                    }),
+                    "missing escaped session tag"
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let out = bounded_observer(cmd.args(["monitor", "--session", tag, "--refresh", "1"]));
+    shutdown.join().expect("fixture shutdown");
+    assert!(!out.status.success());
+    let screen = stdout_of(&out);
+    assert!(
+        screen.contains("1 messages") && screen.contains("Channels: direct=7"),
+        "{screen}"
+    );
+    assert!(screen.contains("test") && !screen.contains("test\u{1b}"));
+    let err = stderr_of(&out);
+    assert!(
+        !err.to_lowercase().contains("redis") && !err.contains("PostgreSQL"),
+        "{err}"
+    );
+}
+
+/// Protects hub authority when offline. Detects a local subscription or monitor loop.
+/// Needs a closed hub and a loopback listener. See `commands.rs` `cmd_watch` and `cmd_monitor`.
+#[cfg(feature = "server-mode")]
+#[test]
+fn remote_observers_refuse_offline_hubs_without_local_fallback() {
+    use std::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("backend trap");
+    let addr = listener.local_addr().expect("listen address");
+    listener.set_nonblocking(true).expect("bound the trap");
+    let probe = TcpStream::connect(addr).expect("control connection");
+    listener.accept().expect("detect the control");
+    drop(probe);
+    for args in [
+        &["watch", "--agent", "reader", "--history", "1"][..],
+        &["monitor"][..],
+    ] {
+        let output = bounded_observer(
+            agent_bus_with_hub_candidates(&["http://127.0.0.1:1".to_owned()], "offline-observer")
+                .env("AGENT_BUS_REDIS_URL", format!("redis://{addr}/0"))
+                .env(
+                    "AGENT_BUS_DATABASE_URL",
+                    format!("postgresql://postgres@{addr}/none"),
+                )
+                .args(args),
+        );
+        assert_eq!(
+            listener.accept().expect_err("local connection").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let stderr = stderr_of(&output);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr.contains("offline: no authoritative hub reachable"),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            !stderr.to_lowercase().contains("redis") && !stderr.contains("PostgreSQL"),
+            "{stderr}"
+        );
+    }
 }
