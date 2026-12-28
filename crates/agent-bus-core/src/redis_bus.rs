@@ -1325,8 +1325,8 @@ pub fn bus_post_messages_batch_with_schema(
                 .arg(&settings.channel_key)
                 .arg(event_json);
         }
-        if let Err(e) = pub_pipe.query::<Vec<i64>>(conn) {
-            tracing::warn!("batch PUBLISH pipeline failed (non-fatal): {e:#}");
+        if pub_pipe.query::<Vec<i64>>(conn).is_err() {
+            tracing::warn!("batch PUBLISH pipeline failed (non-fatal)");
         }
     }
 
@@ -1508,8 +1508,8 @@ pub fn bus_post_messages_batch(
 ///
 /// # Errors
 ///
-/// Returns an error if the Redis `XADD` or `PUBLISH` commands fail, or if
-/// the presence JSON fails to serialize.
+/// Returns an error when Redis rejects `XADD` or a required `PUBLISH`.
+/// The extra broadcast wakeup for external subscribers is best effort.
 #[expect(
     clippy::too_many_arguments,
     reason = "compatibility wrapper preserves protocol arguments"
@@ -1742,7 +1742,7 @@ pub fn bus_post_message_with_schema(
     };
 
     // --- Task 2: async PG write-through ------------------------------------------
-    // Enqueued before PUBLISH: a PUBLISH failure returns early, and once XADD
+    // A required PUBLISH failure returns early. Enqueue first because once XADD
     // has succeeded the message must still reach PostgreSQL (agent-hub#194).
     // Enqueue to the background `PgWriter` channel when a handle is provided.
     // The writer batches and flushes to `PostgreSQL` every 100 ms, keeping the
@@ -1857,7 +1857,8 @@ pub fn bus_post_message_with_schema(
 ///
 /// # Errors
 ///
-/// Returns an error if the Redis `XADD` or `PUBLISH` commands fail.
+/// Returns an error if Redis rejects `XADD` or a required `PUBLISH`.
+/// See [`bus_post_message_with_notifications`] for external broadcasts.
 #[expect(
     clippy::too_many_arguments,
     reason = "legacy wrapper preserves the pre-notification call signature"
