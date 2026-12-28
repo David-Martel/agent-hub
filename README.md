@@ -273,7 +273,20 @@ agent-bus serve --transport mcp-http --port 8765
 - Durable history and presence events are mirrored into PostgreSQL when configured.
 - Real joint Codex/Claude sessions have converged on narrow scoping: keep `repo:<name>` tags on every message, set `thread_id` for shared planning, and use explicit `RESOURCE_START` / `RESOURCE_DONE` handoffs for shared paths.
 - For token-sensitive recovery, prefer scoped `compact-context` over broad inbox replay.
-- Realtime watch uses Redis Pub/Sub.
+- In server mode, [watch](crates/agent-bus-cli/src/server_mode.rs) opens the selected hub's
+  `/events` feed with configured authentication before fetching optional `/messages` history
+  (up to 500 messages). History prints first, so buffered events may arrive out of order.
+  The CLI filters by recipient and
+  suppresses replay overlap by message ID. Hub presence is scoped to the selected agent. Local mode
+  retains Redis Pub/Sub. Stream loss returns an error. Use a scoped read to reconcile gaps before restarting.
+  There is no durable SSE cursor or guaranteed delivery during subscription setup.
+  [Publishers](crates/agent-bus-core/src/redis_bus.rs) outside the HTTP server may omit live
+  broadcasts because their subscriber count is process-local. Check stored messages for completeness.
+- The [monitor](crates/agent-bus-cli/src/monitor.rs) dashboard reads messages and optional channel counts
+  from the same selected hub per refresh. It requests the exact session tag before the hub applies
+  the message limit and filters again locally. A failed remote message read stops the dashboard. Neither observer
+  falls back to local storage. See the [routing tests](crates/agent-bus-cli/tests/hub_routing_test.rs)
+  and [remaining reliability work](docs/reliability-and-hosting-plan.md).
 - `GET /notifications/{agent}` replays durable notification envelopes for reconnecting HTTP clients.
 - `POST /knock` sends a high-priority durable direct attention signal; active `/events/{agent}` listeners now receive it even when another process posted the source message.
 - `AgentHub` should run from `%USERPROFILE%\bin\agent-bus-http.exe` so stdio MCP sessions on `agent-bus.exe` or `agent-bus-mcp.exe` do not block service deploys.

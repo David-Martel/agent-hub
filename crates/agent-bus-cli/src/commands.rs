@@ -854,6 +854,17 @@ pub(crate) fn cmd_watch(
     exclude_broadcast: bool,
     encoding: &Encoding,
 ) -> Result<()> {
+    #[cfg(feature = "server-mode")]
+    if use_server_mode(settings) {
+        return crate::server_mode::watch_hub(
+            settings,
+            agent,
+            history,
+            !exclude_broadcast,
+            encoding,
+        );
+    }
+
     // Load history first (chronological order)
     if history > 0 {
         let msgs = bus_list_messages(
