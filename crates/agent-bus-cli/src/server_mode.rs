@@ -489,6 +489,173 @@ pub(crate) fn resolve_authoritative_claim_url(
     }
 }
 
+#[cfg(feature = "server-mode")]
+#[derive(serde::Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+enum WatchEvent {
+    Message {
+        message: Box<crate::models::Message>,
+    },
+    Presence {
+        presence: crate::models::Presence,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// Decode the hub's LF or CRLF event-stream records across arbitrary HTTP chunks.
+#[cfg(feature = "server-mode")]
+#[derive(Default)]
+struct WatchDecoder {
+    line: Vec<u8>,
+    data: Vec<u8>,
+}
+
+#[cfg(feature = "server-mode")]
+impl WatchDecoder {
+    fn consume(&mut self, segment: &[u8]) -> Result<Option<WatchEvent>> {
+        // Allow a 1 MiB body even if every byte is JSON-escaped.
+        anyhow::ensure!(
+            self.line.len() + self.data.len() + segment.len() <= 8 * 1024 * 1024,
+            "watch event too large"
+        );
+        let Some(end) = segment.strip_suffix(b"\n") else {
+            self.line.extend_from_slice(segment);
+            return Ok(None);
+        };
+        self.line.extend_from_slice(end);
+        let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+        let mut event = None;
+        if line.is_empty() && !self.data.is_empty() {
+            event = Some(
+                serde_json::from_slice(&self.data)
+                    .map_err(|_payload| anyhow::anyhow!("invalid watch event"))?,
+            );
+            self.data.clear();
+        } else if let Some(value) = line.strip_prefix(b"data:") {
+            self.data
+                .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+            self.data.push(b'\n');
+        }
+        self.line.clear();
+        Ok(event)
+    }
+}
+
+/// Stream the selected hub's notifications, with history from that same hub.
+#[cfg(feature = "server-mode")]
+pub(crate) fn watch_hub(
+    settings: &Settings,
+    agent: &str,
+    history: u64,
+    broadcast: bool,
+    encoding: &crate::output::Encoding,
+) -> Result<()> {
+    use crate::models::{MAX_HISTORY_MINUTES, Message};
+    use crate::output::{output_message, output_presence};
+
+    let base = resolve_hub_url(settings, "watch")?;
+    let endpoint = |path: &str| -> Result<reqwest::Url> {
+        let mut url = reqwest::Url::parse(&format!("{base}/{path}"))?;
+        url.query_pairs_mut()
+            .append_pair("agent", agent)
+            .append_pair("broadcast", if broadcast { "true" } else { "false" });
+        Ok(url)
+    };
+    let matches = |to: &str| to == agent || (broadcast && to == "all");
+    run_server_future(async {
+        // The regular JSON client's total timeout would kill a healthy idle stream.
+        // Bound connection and response headers instead. Never forward credentials.
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(settings.probe_connect_timeout_ms))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let url = endpoint("events")?;
+        let request = authed_request(settings, url.as_str(), client.get(url.clone()))?
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        let mut response = tokio::time::timeout(SERVER_REQUEST_TIMEOUT, request.send())
+            .await
+            .context("watch stream handshake timed out")?
+            .map_err(reqwest::Error::without_url)?;
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        anyhow::ensure!(
+            response.status() == StatusCode::OK && mime.eq_ignore_ascii_case("text/event-stream"),
+            "watch expected an event stream, got HTTP {}",
+            response.status()
+        );
+
+        // Open the subscription before fetching history. Keep only the overlap
+        // IDs, never an unbounded set of everything seen during a long watch.
+        let mut replay = std::collections::HashSet::new();
+        if history > 0 {
+            let mut url = endpoint("messages")?;
+            url.query_pairs_mut()
+                .append_pair("since", &MAX_HISTORY_MINUTES.to_string())
+                .append_pair("limit", &history.to_string());
+            let messages = send_json(
+                settings,
+                &client,
+                reqwest::Method::GET,
+                url.as_str(),
+                None,
+                Some(SERVER_REQUEST_TIMEOUT),
+            )
+            .await?;
+            let messages: Vec<Message> = serde_json::from_value(messages)
+                .map_err(|_payload| anyhow::anyhow!("watch history is not a message list"))?;
+            for msg in messages {
+                if matches(&msg.to) {
+                    output_message(&msg, encoding);
+                    replay.insert(msg.id);
+                }
+            }
+        }
+
+        let mut decoder = WatchDecoder::default();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
+            for segment in chunk.split_inclusive(|&b| b == b'\n') {
+                match decoder.consume(segment)? {
+                    Some(WatchEvent::Message { message }) if matches(&message.to) => {
+                        if !replay.remove(&message.id) {
+                            output_message(&message, encoding);
+                        }
+                    }
+                    Some(WatchEvent::Presence { mut presence }) if presence.agent == agent => {
+                        if matches!(
+                            encoding,
+                            crate::output::Encoding::Human | crate::output::Encoding::Toon
+                        ) {
+                            for field in [
+                                &mut presence.agent,
+                                &mut presence.status,
+                                &mut presence.timestamp_utc,
+                                &mut presence.session_id,
+                            ] {
+                                field.retain(|ch| !ch.is_control());
+                            }
+                        }
+                        output_presence(&presence, encoding);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        anyhow::bail!("watch stream ended; reconcile missed events with a scoped read")
+    })
+}
+
 /// Performs a `GET` request and returns the parsed JSON body.
 ///
 /// # Errors

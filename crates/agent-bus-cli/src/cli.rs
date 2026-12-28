@@ -325,11 +325,11 @@ pub(crate) enum Cmd {
         encoding: Encoding,
     },
 
-    /// Watch bus traffic in real-time via Redis Pub/Sub.
+    /// Watch live hub events or local Redis Pub/Sub.
     #[command(
-        long_about = "Subscribe to the bus Pub/Sub channel and stream events.\n\n\
+        long_about = "Stream the configured hub's /events feed, or use Redis in local mode.\n\n\
         Optionally loads --history N prior messages before switching to live mode.\n\
-        Runs until interrupted (Ctrl+C). Events include both messages and presence.\n\n\
+        Runs until interrupted (Ctrl+C) or disconnected. Reconcile gaps with a scoped read.\n\n\
         Human format: [timestamp] from -> to | topic | priority | body\n\
         Presence:     [timestamp] presence agent=status session=id"
     )]
@@ -339,7 +339,7 @@ pub(crate) enum Cmd {
         #[arg(
             long,
             default_value_t = 0,
-            help = "Load N historical messages before streaming"
+            help = "Load N historical messages before streaming (hub returns at most 500)"
         )]
         history: u64,
         #[arg(long, default_value_t = false, help = "Exclude broadcast messages")]
@@ -558,7 +558,7 @@ pub(crate) enum Cmd {
             message counts, completion state, and aggregate finding severity counts\n\
             (CRITICAL/HIGH/MEDIUM/LOW).\n\n\
             Filter by session tag to focus on a single coordination session.\n\
-            Runs until interrupted (Ctrl-C)."
+            Runs until interrupted (Ctrl-C) or a remote message read fails."
     )]
     Monitor {
         #[arg(
